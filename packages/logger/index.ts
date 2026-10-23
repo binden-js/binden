@@ -440,8 +440,10 @@ function hiding(
  * nothing else is read. Then its `targets` (also inherited, or not
  * enumerable), which it reads to refuse a `level` formatter with them, and
  * its own enumerable properties, which it spreads (with copies of its
- * `targets` and its `pipeline`, see `copyTarget()` and `copyStep()`), reusing
- * those read before: each is read once. The copy has what `pino` reads as it
+ * `targets` and its `pipeline`, see `copyTarget()` and `copyStep()`, unless a
+ * truthy `target` and truthy `targets` are among them: `pino` refuses both
+ * before it reads any of their items), reusing those read before: each is
+ * read once. The copy has what `pino` reads as it
  * is but never spreads as its own properties, not enumerable, and no
  * prototype, through which `pino` would read the transport again (but where
  * the class of `SonicBoom` cannot be resolved, see `sonicBoom()`). A function
@@ -490,9 +492,18 @@ function copyTransport(
       });
     }
   }
+  // Both spread (the copy has no prototype yet): `pino` refuses a `target`
+  // with `targets` before it reads any of their items or steps
+  const refused = Boolean(copy.target) && Boolean(copy.targets);
   return Object.setPrototypeOf(
     hiding(
-      withCopies(withCopies(copy, "targets", copyTarget), "pipeline", copyStep),
+      refused
+        ? copy
+        : withCopies(
+            withCopies(copy, "targets", copyTarget),
+            "pipeline",
+            copyStep,
+          ),
       read,
     ),
     prototype,

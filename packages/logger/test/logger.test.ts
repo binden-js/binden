@@ -875,6 +875,115 @@ describe("Logger", () => {
     }
   });
 
+  it("does not read the targets nor the steps of a `transport` with a truthy `target` and truthy `targets` that it spreads: `pino` refuses both before it reads any of them", () => {
+    const target = new URL("fixtures/discard.mjs", import.meta.url).href;
+    // A proxy that logs what is read of it (every trap, with its key)
+    const traced = <T extends object>(
+      trace: string[],
+      name: string,
+      object: T,
+    ): T =>
+      new Proxy(
+        object,
+        new Proxy(
+          {},
+          {
+            get:
+              (_handler, trap: keyof typeof Reflect) =>
+              (...args: never[]): unknown => {
+                trace.push(
+                  trap === "get"
+                    ? `${name}: get ${String(args[1])}`
+                    : `${name}: ${trap}`,
+                );
+                return (Reflect[trap] as (...all: never[]) => unknown)(...args);
+              },
+          },
+        ),
+      );
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const hostile = {
+      get target(): never {
+        throw new Error("target is read");
+      },
+    };
+    const transports: ((trace: string[]) => object)[] = [
+      (trace): object => ({
+        target,
+        targets: traced(trace, "targets", [traced(trace, "item", { target })]),
+      }),
+      (trace): object => ({
+        target,
+        targets: [traced(trace, "item", { target })],
+        pipeline: traced(trace, "pipeline", [
+          traced(trace, "step", { target }),
+        ]),
+      }),
+      // Truthy `targets` that are not a list: its steps are not read either
+      (trace): object => ({
+        target,
+        targets: {},
+        pipeline: [traced(trace, "step", { target })],
+      }),
+      (): object => ({ target, targets: [revoked] }),
+      (): object => ({ target, targets: [hostile] }),
+    ];
+    const outcome = (
+      create: (transport: object) => unknown,
+      make: (trace: string[]) => object,
+    ): [string[], string] => {
+      const trace: string[] = [];
+      try {
+        create(make(trace));
+        return [trace, "accepted"];
+      } catch (error: unknown) {
+        return [trace, (error as Error).message];
+      }
+    };
+    for (const [index, make] of transports.entries()) {
+      const native = outcome(
+        (transport) => pino({ transport: transport as never }),
+        make,
+      );
+      deepEqual(
+        outcome(
+          (transport) => new Logger({ transport: transport as never }),
+          make,
+        ),
+        native,
+        `${index}`,
+      );
+      // Only the length of its targets, read to refuse a `level` formatter
+      deepEqual(
+        native,
+        [
+          index === 0 ? ["targets: get length"] : [],
+          "only one of target or targets can be specified",
+        ],
+        `${index}`,
+      );
+    }
+    // Not refused (a `target` that is not truthy, or not spread): its targets
+    // and its steps are copied, each read once (`pino` reads a `target` of
+    // each again)
+    const reads = new Map<string, number>();
+    for (const transport of [
+      { target: "", targets: [countedIn(reads, "falsy", { target })] },
+      Object.assign(Object.create({ target }) as object, {
+        targets: [countedIn(reads, "inherited", { target })],
+      }),
+      { target, pipeline: [countedIn(reads, "step", { target })] },
+    ]) {
+      new Logger({ transport: transport as never }).info("discarded");
+    }
+    deepEqual(Object.fromEntries(reads), {
+      "falsy.target": 1,
+      "inherited.target": 1,
+      "step.target": 1,
+    });
+  });
+
   it("refuses a `SonicBoom` given as `transport` where its class cannot be resolved (e.g. in a bundle): by the prototype that the copy keeps, as `pino` does", () => {
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
