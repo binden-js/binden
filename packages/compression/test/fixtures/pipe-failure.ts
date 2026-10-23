@@ -18,10 +18,12 @@ for (const event of ["unhandledRejection", "uncaughtException"]) {
 setTimeout(() => {
   process.stderr.write("Timed out\n");
   process.exit(2);
-}, 10_000).unref();
+}, 20_000).unref();
 
 const invalid = "bad\n";
 const rejected: string[] = [];
+// Called back by `pipeline()` (awaited at the end, within a safety deadline)
+const { promise: called, resolve: call } = Promise.withResolvers<boolean>();
 const routes: Partial<Record<string, (context: Context) => void>> = {
   "/pipe": ({ response }) => {
     Readable.from(["body"]).pipe(response);
@@ -29,6 +31,7 @@ const routes: Partial<Record<string, (context: Context) => void>> = {
   "/pipeline": ({ response }) => {
     pipeline(Readable.from(["body"]), response, (error) => {
       rejected.push(`pipeline:${(error as { code?: string } | null)?.code}`);
+      call(true);
     });
   },
 };
@@ -47,32 +50,47 @@ const server = app.createServer().listen(0, "127.0.0.1");
 await once(server, "listening");
 const { port } = server.address() as AddressInfo;
 
-/** The status lines received on a connection, and whether it was closed */
+/**
+ * The status lines received on a connection, and whether it was closed: read
+ * until the first status line has been received or the connection has closed
+ * (whenever a loaded machine runs it), or a safety deadline of 5 s has passed
+ */
 async function exchange(path: string): Promise<string> {
   const socket = connect(port, "127.0.0.1");
   await once(socket, "connect");
   let data = "";
-  socket.setEncoding("latin1").on("data", (chunk: string) => {
-    data += chunk;
-  });
+  const { promise: replied, resolve } = Promise.withResolvers<string>();
+  const timer = setTimeout(resolve, 5000, "timeout");
+  socket
+    .setEncoding("latin1")
+    .on("data", (chunk: string) => {
+      data += chunk;
+      if (/HTTP\/1\.1 \d{3}/u.test(data)) {
+        resolve("open");
+      }
+    })
+    .once("close", () => {
+      resolve("closed");
+    });
   socket.write(
     `GET ${path} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n`,
   );
-  const closed = once(socket, "close").then(() => "closed");
-  const state = await Promise.race([
-    closed,
-    new Promise((resolve) => {
-      setTimeout(resolve, 300, "open");
-    }),
-  ]);
+  const state = await replied;
+  clearTimeout(timer);
   socket.destroy();
   const statuses = data.match(/HTTP\/1\.1 \d{3}/gu) ?? [];
-  return `${statuses.map((line) => line.slice(9)).join("+")}(${String(state)})`;
+  return `${statuses.map((line) => line.slice(9)).join("+")}(${state})`;
 }
 
 const results: string[] = [];
 for (const path of Object.keys(routes)) {
   results.push(await exchange(path));
 }
+await Promise.race([
+  called,
+  new Promise((resolve) => {
+    setTimeout(resolve, 5000).unref();
+  }),
+]);
 server.close();
 process.stdout.write(`${results.join(" ")}\n${rejected.join(" ")}\n`);
