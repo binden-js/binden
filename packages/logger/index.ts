@@ -619,14 +619,17 @@ export class Logger implements ILogger {
    * `transport`), made as `pino` reads them: each is read once, so that a
    * getter of the application runs once. A `transport` given with a
    * `destination` that is a path is not read: `pino` refuses them before it
-   * reads anything of it
+   * reads anything of it. Nor is one of options that are themselves a stream
+   * (a truthy `writable` or `_writableState`, of the copy): `pino` takes them
+   * as its destination, and ignores their `transport`
    */
   static #copy(
     options: PinoLoggerOptions,
     destination: unknown,
   ): PinoLoggerOptions {
     const copied: Record<string, unknown> = { ...options };
-    const { customLevels, hooks, redact, transport } = copied;
+    const { customLevels, hooks, redact, transport, writable, _writableState } =
+      copied;
     if (hasProperties(customLevels)) {
       // Also a function carrying its levels: `pino` reads their keys
       copied.customLevels = { ...customLevels };
@@ -648,7 +651,13 @@ export class Logger implements ILogger {
         remove,
       };
     }
-    if (hasProperties(transport) && typeof destination !== "string") {
+    // Already read (by the spread): `pino` reads them as it tells a stream
+    const stream = Boolean(writable) || Boolean(_writableState);
+    if (
+      hasProperties(transport) &&
+      typeof destination !== "string" &&
+      !stream
+    ) {
       copied.transport = copyTransport(transport);
     }
     return copied;

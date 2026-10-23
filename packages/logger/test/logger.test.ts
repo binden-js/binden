@@ -820,6 +820,61 @@ describe("Logger", () => {
     deepEqual(traps, []);
   });
 
+  it("does not read the `transport` of options that are themselves a stream (a truthy `writable` or `_writableState`): `pino` takes them as its destination, and ignores it", () => {
+    // What is read of a `transport` (every trap is logged, with its key): a
+    // stream, which `pino` refuses once it has read it, and the outcome
+    const outcome = (
+      create: (transport: object) => unknown,
+    ): [string[], string] => {
+      const traps: string[] = [];
+      const handler = new Proxy(
+        {},
+        {
+          get:
+            (_handler, trap: keyof typeof Reflect) =>
+            (...args: never[]): unknown => {
+              traps.push(
+                trap === "get" ? `get ${String(args[1])}` : String(trap),
+              );
+              return (Reflect[trap] as (...all: never[]) => unknown)(...args);
+            },
+        },
+      );
+      try {
+        create(new Proxy({ writable: true }, handler));
+        return [traps, "accepted"];
+      } catch (error: unknown) {
+        return [traps, (error as Error).message];
+      }
+    };
+    const cases: [Record<string, unknown>, [string[], string]][] = [
+      [{ writable: true }, [[], "accepted"]],
+      [{ writable: 0, _writableState: {} }, [[], "accepted"]],
+      // Not a stream: its `transport` is read (whether it is a `SonicBoom`,
+      // then its `writable`), and refused
+      [
+        { writable: 0, _writableState: null },
+        [
+          ["getPrototypeOf", "get writable"],
+          "option.transport do not allow stream, please pass to option directly. e.g. pino(transport)",
+        ],
+      ],
+    ];
+    for (const [options, expected] of cases) {
+      const name = JSON.stringify(options);
+      deepEqual(
+        outcome((transport) => pino({ ...options, transport } as never)),
+        expected,
+        name,
+      );
+      deepEqual(
+        outcome((transport) => new Logger({ ...options, transport } as never)),
+        expected,
+        name,
+      );
+    }
+  });
+
   it("refuses a `SonicBoom` given as `transport` where its class cannot be resolved (e.g. in a bundle): by the prototype that the copy keeps, as `pino` does", () => {
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
