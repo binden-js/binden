@@ -34,14 +34,18 @@
 // retention is told are the application's own, by ownership, not by class: a
 // fresh value of the fixture (also an instance, a `Headers`, a `Map`, a view
 // or a `URL`), or a stand-in of a function, a plain object or an array that
-// every valid call shares (see `standIn()`). Not told, and so not kept by the call, are only: what the
-// call returns itself (the caller's, e.g. the error of `formatStack()`), the
-// valid value that `late` gives the call (once, from its holder), and, each
-// named by its entry point and position, with why and the reader or the
-// alternative check that uses it instead (see `held`), a value that the
-// environment of the call holds (it survives without the call, e.g. a context
-// of an exchange, which its server keeps) or that every valid call shares
-// without a stand-in. A logger of binden
+// every valid call shares (see `standIn()`). Not told, and so not kept by
+// the call, are only: what the call returns itself (the caller's, e.g. the
+// error of `formatStack()`), the valid value that `late` gives the call
+// (once, from its holder), and, each named by its entry point and position,
+// with why and the reader or the alternative check that uses it instead (see
+// `held`), a value that the environment of the call holds (it survives
+// without the call, e.g. a context of an exchange, which its server keeps),
+// unless it outlives that environment once it is cleaned up (see
+// `outlived()`), or that every valid call shares without a stand-in. A value
+// never read once the call has returned (or settled) is told so once the
+// probes of its entry point have run, `lateMs` after each call has settled
+// (see `lateReads()`). A logger of binden
 // never runs a method that the application has replaced on it for a record of
 // its own (see `replaced` and `wrapping()`), and binden never takes a value of
 // the test for one of its objects (see `privateFailures`). An allowance that
@@ -111,6 +115,12 @@ const cleanMs = 5000;
  */
 const keptRounds = 4;
 const keptMs = 25;
+/**
+ * How long a call, once it has settled, may still read a value that it
+ * documents never to read then (`late-use`, see `lateReads()`): what it has
+ * started (e.g. a timer) has run by then
+ */
+const lateMs = 500;
 
 /** The errors whose stack V8 has formatted (once it is first read) */
 const formatted = new WeakSet<object>();
@@ -1772,10 +1782,10 @@ interface IFixtureOptions {
  * listed in `callbacks` (that checks that a function given there is called),
  * `unread` for a value that is kept (e.g. by a closure of the call), but
  * never read once the call has returned (the traps of `late-use` never run
- * there, as its readers run), and `settled` for one that a call that does
- * I/O reads until it settles, but never once it has settled (no trap of
- * `late-use` runs as its readers run, e.g. as the exchange of a context
- * replies, see `replied()`)
+ * there, as its readers run, nor later, see `lateReads()`), and `settled`
+ * for one that a call that does I/O reads until it settles, but never once
+ * it has settled (no trap of `late-use` runs as its readers run, e.g. as the
+ * exchange of a context replies, see `replied()`, nor later)
  */
 type IUntouched =
   | { readonly why: string; readonly later: string }
@@ -4890,11 +4900,13 @@ function counted(
 
 /**
  * Cleans up the environment of a probe (bounded), then waits for two turns
- * of the event loop: a late failure of the probe is reported by then
+ * of the event loop: a late failure of the probe is reported by then. Its
+ * cleanups are dropped as they run, so that the environment holds nothing of
+ * the probe once it is cleaned up (see `outlived()`)
  */
 async function clean(env: IEnv): Promise<string[]> {
   const pending: unknown[] = [];
-  for (const cleanup of env.cleanups.reverse()) {
+  for (const cleanup of env.cleanups.splice(0).reverse()) {
     try {
       pending.push(cleanup());
     } catch {
@@ -5234,17 +5246,32 @@ const usedLaterBy = new Set<string>();
 /**
  * The positions (as `<entry> <position>`) where readers have run with the
  * `late-use` hostile, and those where one of its traps has run once the
- * call had returned (read later): what `instead: "unread"` needs
+ * call had returned (read later, also once the probes of the entry point
+ * have run, see `lateReads()`): what `instead: "unread"` needs
  */
 const unreadRun = new Set<string>();
 const readLate = new Set<string>();
 /**
  * The same, for `instead: "settled"`: the positions where readers have run
  * with `late-use` once the call has settled, and those where one of its
- * traps has run as they read
+ * traps has run as they read, or later (see `lateReads()`)
  */
 const settledRun = new Set<string>();
 const readSettled = new Set<string>();
+/**
+ * The `late-use` hostiles given to the calls of the entry point being probed
+ * at the positions never read once the call has returned or settled (see
+ * `neverReadLater()`), as `<entry> <position>`: the errors that their traps
+ * throw (`thrown`), how many had run once the call had settled (`trapped`),
+ * and when its readers had run (`at`). They are told again at the end of the
+ * entry (see `lateReads()`)
+ */
+const lateUses: {
+  readonly key: string;
+  readonly thrown: readonly OwnError[];
+  readonly trapped: number;
+  readonly at: number;
+}[] = [];
 /**
  * The readers of `logs` that have run a method that the application has
  * replaced on a logger of binden (as `<entry> <reader>`): each one listed
@@ -5351,6 +5378,21 @@ async function statusCounts(
     : [
         `converts an object statusCode ${String(conversions)}x, plain Node.js ${String(byNode())}x`,
       ];
+}
+
+/**
+ * Whether a position is never read once the call has returned (`unread`) or
+ * settled (`settled`), as its fixture names it (see `IUntouched`)
+ */
+function neverReadLater(fixture: IFixture, position: string): boolean {
+  return [fixture.untouched, fixture.kept, fixture.held].some((bindings) => {
+    const binding = bindings?.[position];
+    return (
+      typeof binding === "object" &&
+      "instead" in binding &&
+      (binding.instead === "unread" || binding.instead === "settled")
+    );
+  });
 }
 
 /** Runs a probe on a fresh environment, and cleans it up */
@@ -5577,6 +5619,14 @@ async function probe(
           }
           if (given.thrown.length > trapped) {
             readSettled.add(key);
+          }
+          if (neverReadLater(fixture, position)) {
+            lateUses.push({
+              key,
+              thrown: given.thrown,
+              trapped,
+              at: performance.now(),
+            });
           }
         }
       }
@@ -5981,6 +6031,32 @@ function memberBy(
 }
 
 /**
+ * Tells the reads of the `late-use` hostiles given to the calls of the entry
+ * point being probed (see `lateUses`) once its probes have run, the kept
+ * rounds are over (see `retainedBy()`) and the environments are cleaned up,
+ * and each of those calls has settled `lateMs` before: a trap that has run
+ * since its readers ran (e.g. in a timer that the call has started, or as
+ * its environment is cleaned up) is a read once the call has returned, and
+ * once it has settled
+ */
+async function lateReads(): Promise<void> {
+  const uses = lateUses.splice(0);
+  const last = Math.max(0, ...uses.map(({ at }) => at));
+  const wait = Math.ceil(last + lateMs - performance.now());
+  if (uses.length > 0 && wait > 0) {
+    await delay(wait);
+  }
+  for (const { key, thrown, trapped } of uses) {
+    if (thrown.length > 0) {
+      readLate.add(key);
+    }
+    if (thrown.length > trapped) {
+      readSettled.add(key);
+    }
+  }
+}
+
+/**
  * What a position that the call examines no hostile value at lacks (see
  * `IUntouched`): a position whose valid value is a function or an object
  * (`kept`) names the reader that uses it later, which must exist, have run
@@ -6025,7 +6101,7 @@ function usedBy(
       }
       return readSettled.has(key)
         ? [
-            `${as}, and never read once the call has settled (\`settled\`), but read as its readers run (a trap of late-use has run)`,
+            `${as}, and never read once the call has settled (\`settled\`), but read once it has settled (a trap of late-use has run as its readers ran, or later)`,
           ]
         : [];
     } else if (untouched.instead === "callbacks") {
@@ -6265,6 +6341,40 @@ interface IRetained {
 }
 
 /**
+ * What the valid calls of an entry point keep of the values that their
+ * environments hold (see `retainedBy()`), once those are cleaned up: a weak
+ * reference to a value given (`refs`) that survives every full garbage
+ * collection of a while (see `keptRounds`), while the same value of the
+ * valid call that is never made (`held`, which has survived until then) does
+ * not, is kept by the call (e.g. a context that a parser adds to a list)
+ */
+async function outlived(
+  entry: IEntry,
+  refs: readonly (readonly [string, WeakRef<object>])[],
+  held: readonly (readonly [string, WeakRef<object>])[],
+): Promise<IFinding[]> {
+  const given = new Map(refs);
+  let alive = held.flatMap(([key, control]) => {
+    const original = given.get(key);
+    return typeof original === "undefined" ? [] : [{ key, original, control }];
+  });
+  for (let round = 0; round < keptRounds && alive.length > 0; round += 1) {
+    await delay(round === 0 ? 0 : keptMs);
+    collect();
+    alive = alive.filter(
+      ({ original }) => typeof original.deref() !== "undefined",
+    );
+  }
+  return alive
+    .filter(({ control }) => typeof control.deref() === "undefined")
+    .map(({ key }) => ({
+      entry: entry.id,
+      probe: key.slice(key.indexOf(" ") + 1),
+      what: `its valid value, which the environment of the call holds, outlives that environment once it is cleaned up, while the same value of a valid call never made does not: the call keeps it (call ${key.slice(0, key.indexOf(" "))})`,
+    }));
+}
+
+/**
  * What the valid calls of an entry point keep, on its default receiver, of
  * the valid values of their positions (functions and objects): a weak
  * reference to a value given survives every full garbage collection of a
@@ -6291,6 +6401,8 @@ async function retainedBy(
     ([position, ref]) => [`${String(index)} ${position}`, ref];
   const refs: IRef[] = [];
   const owners: IRef[] = [];
+  /** The values of the valid calls that are never made, which survive */
+  let held: IRef[] = [];
   try {
     for (const index of indexes) {
       const env = environment();
@@ -6315,7 +6427,7 @@ async function retainedBy(
     // settled (e.g. the flush of a send, also on a loaded machine): what is
     // reachable at every collection of a while
     let alive = refs;
-    let held = owners;
+    held = owners;
     for (
       let round = 0;
       round < keptRounds && alive.length + held.length > 0;
@@ -6337,9 +6449,10 @@ async function retainedBy(
     };
   } finally {
     kept.length = 0;
-    for (const env of envs) {
+    for (const env of envs.splice(0)) {
       found.push(...(await clean(env)));
     }
+    findings.push(...(await outlived(entry, refs, held)));
     for (const { how, error } of late.splice(0)) {
       found.push(`${how} ${describe(error)}`);
     }
@@ -6542,6 +6655,14 @@ async function run(entry: IEntry, fixture: IFixture): Promise<void> {
       }
     }
   }
+  // What the call keeps of the positions where it accepts a hostile value
+  const retained =
+    keeping.size > 0
+      ? await retainedBy(entry, fixture, keeping)
+      : { kept: new Set<string>(), untold: new Set<string>() };
+  // What the call has read of them later (see `lateReads()`): once the
+  // kept rounds are over, and the environments cleaned up
+  await lateReads();
   const needed = new Set<string>();
   /** The untouched positions whose valid value is kept (see `kept`) */
   const keeps = new Set<string>();
@@ -6575,11 +6696,6 @@ async function run(entry: IEntry, fixture: IFixture): Promise<void> {
       ),
     );
   }
-  // What the call keeps of the positions where it accepts a hostile value
-  const retained =
-    keeping.size > 0
-      ? await retainedBy(entry, fixture, keeping)
-      : { kept: new Set<string>(), untold: new Set<string>() };
   const accepted = (keys: ReadonlySet<string>): Set<string> =>
     new Set(
       [...keys]
