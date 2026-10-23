@@ -1,4 +1,10 @@
-import { Binden, type Context, Cookie, type IBindenOptions } from "../index.js";
+import {
+  Binden,
+  type BindenResponse,
+  type Context,
+  Cookie,
+  type IBindenOptions,
+} from "../index.js";
 import { capture, listen } from "./helpers.js";
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { suite, test } from "node:test";
@@ -37,6 +43,22 @@ const failing: Record<string, () => object> = {
   "null prototype": () => Object.create(null) as object,
   symbol: () => ({ toString: (): unknown => Symbol("s") }),
   "line break": () => ({ toString: (): string => "b=1\r\nX-Injected: 1" }),
+  // Not a string: converted as Node.js converts it in the head, by its
+  // `valueOf()` first (Node.js would check its `toString()`, and write this)
+  "line break of valueOf()": () => ({
+    toString: (): unknown => ({
+      valueOf: (): string => "v=1\r\nX-Injected: 1",
+      toString: (): string => "v=1",
+    }),
+  }),
+  "throwing valueOf()": () => ({
+    toString: (): unknown => ({
+      valueOf(): never {
+        throw new Error("Failed valueOf");
+      },
+      toString: (): string => "v=1",
+    }),
+  }),
 };
 
 /** The error of each of them (its type and message), as it is logged */
@@ -56,7 +78,27 @@ const errors: Record<string, unknown[]> = {
     "TypeError",
     'Invalid character in header content ["Set-Cookie"]',
   ],
+  "line break of valueOf()": [
+    "TypeError",
+    'Invalid character in header content ["Set-Cookie"]',
+  ],
+  "throwing valueOf()": ["Error", "Failed valueOf"],
 };
+
+/** A cookie that deletes itself from the cookies of its response as it is serialised */
+class SelfDeleting extends Cookie {
+  readonly #response: BindenResponse;
+
+  public constructor(response: BindenResponse) {
+    super({ key: "once", value: "1" });
+    this.#response = response;
+  }
+
+  public override toString(): string {
+    this.#response.cookies.delete(this);
+    return super.toString();
+  }
+}
 
 /** A request that fails, and the pipelined one after it */
 const requests =
@@ -129,7 +171,15 @@ suite("The cookies of an error reply of binden", () => {
         } finally {
           await listening.close();
         }
-        deepStrictEqual(rejections.length, 1, name);
+        // Refused by the error of the cookie that fails
+        deepStrictEqual(
+          rejections.map((error) => {
+            const { name: type, message } = error as Error;
+            return [type, message];
+          }),
+          [errors[shape]],
+          name,
+        );
         // Dropped from its cookies
         deepStrictEqual([...kept], [counted, valid], name);
         // By the reply of the application, of the `error_handler`, and of
@@ -161,6 +211,78 @@ suite("The cookies of an error reply of binden", () => {
           name,
         );
       }
+    }
+  });
+  test("a cookie is sent alike by the reply of the application and an error reply: a value that is not a string converted once, as Node.js converts it in the head (by its valueOf() first), and one that deletes itself as it is serialised (C32-1, C32-2)", async () => {
+    const calls: string[] = [];
+    const cookies: Record<string, (response: BindenResponse) => object> = {
+      "Set-Cookie: v=valueOf": () => ({
+        toString(): unknown {
+          calls.push("toString");
+          return {
+            valueOf(): string {
+              calls.push("valueOf");
+              return "v=valueOf";
+            },
+            toString(): string {
+              calls.push("toString of the value");
+              return "v=toString";
+            },
+          };
+        },
+      }),
+      "Set-Cookie: once=1; Path=/; HttpOnly; SameSite=Lax": (response) =>
+        new SelfDeleting(response),
+    };
+    for (const [line, make] of Object.entries(cookies)) {
+      calls.length = 0;
+      const captured = capture();
+      const app = new Binden({ logger: captured.logger });
+      app.use(async ({ response, url }: Context) => {
+        if (url.pathname === "/next") {
+          await response.send("next");
+          return;
+        }
+        response.cookies.add(make(response) as Cookie);
+        if (url.pathname === "/fail") {
+          throw new Error("Failed");
+        }
+        await response.send("ok");
+      });
+      const listening = await listen(app);
+      try {
+        const { received, closed } = await converse(
+          listening.port,
+          `GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n${requests}`,
+        );
+        ok(closed, line);
+        const heads = received
+          .split(/(?=HTTP\/1\.1 )/u)
+          .map((reply) => reply.split("\r\n\r\n")[0]?.split("\r\n") ?? []);
+        deepStrictEqual(
+          heads.map((head) => [
+            head[0],
+            head.filter((field) => field.startsWith("Set-Cookie:")),
+          ]),
+          [
+            ["HTTP/1.1 200 OK", [line]],
+            ["HTTP/1.1 500 Internal Server Error", [line]],
+            ["HTTP/1.1 200 OK", []],
+          ],
+          line,
+        );
+        ok(received.endsWith("\r\n\r\nnext"), line);
+      } finally {
+        await listening.close();
+      }
+      if (line.includes("valueOf")) {
+        deepStrictEqual(calls, ["toString", "valueOf", "toString", "valueOf"]);
+      }
+      deepStrictEqual(
+        captured.records.filter(({ level }) => (level as number) === 40),
+        [],
+        line,
+      );
     }
   });
 });

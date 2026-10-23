@@ -1874,8 +1874,9 @@ export class BindenResponse<
     };
     return this.#restoring(() => {
       const values = this.#serialized();
-      // None, or each has been dropped
-      if (this.cookies.size === 0) {
+      // None, or each has been dropped (by the count of the values, not of
+      // the cookies, which a `toString()` may change, e.g. by deleting its own)
+      if (values.length === 0) {
         return write(given);
       }
       // Not sent when Node.js refuses the head (e.g. an invalid status code):
@@ -1891,33 +1892,46 @@ export class BindenResponse<
 
   /**
    * The `Set-Cookie` values of the cookies, read as the head is committed:
-   * what their `toString()` gives. While the framework replies an error (see
-   * `cookieGuards`), each is read once, in its own guard, and converted once
-   * as Node.js converts it in the head (e.g. a number, or a symbol, which
-   * throws): a cookie whose `toString()` throws (e.g. of a revoked proxy, or
-   * of an object derived from a `Cookie`), or gives a value that Node.js
-   * refuses in a header (e.g. with a line break), is dropped from the cookies
-   * and its error reported, and the others are sent
+   * what the `toString()` of each gives, converted once to a string as
+   * Node.js converts a header value as it writes the head (`"" + value`, so
+   * by its `valueOf()` first, e.g. of a number), and checked as Node.js
+   * checks a header value, so that Node.js gets only these strings. A cookie
+   * that fails (its `toString()` or the conversion throws, e.g. of a revoked
+   * proxy, of an object derived from a `Cookie`, or of a symbol, or its value
+   * is one that Node.js refuses in a header, e.g. with a line break) refuses
+   * the commit with that error. While the framework replies an error (see
+   * `cookieGuards`), each is read once, in its own guard: one that fails is
+   * dropped from the cookies and its error reported, and the others are sent
    */
   #serialized(): string[] {
     const cookies = [...this.cookies];
     const report = cookieGuards.get(this);
     if (typeof report === "undefined") {
-      return cookies.map((cookie) => cookie.toString());
+      return cookies.map(BindenResponse.#serialize);
     }
     const values: string[] = [];
     for (const cookie of cookies) {
       try {
-        const value: unknown = cookie.toString();
-        const text = typeof value === "string" ? value : `${value as string}`;
-        validateHeaderValue("Set-Cookie", text);
-        values.push(text);
+        values.push(BindenResponse.#serialize(cookie));
       } catch (error: unknown) {
         this.cookies.delete(cookie);
         report(error);
       }
     }
     return values;
+  }
+
+  /**
+   * The `Set-Cookie` value of a cookie, converted once and checked (see
+   * `#serialized()`)
+   */
+  static #serialize(cookie: Cookie): string {
+    // As Node.js writes it (`key + ": " + value`, `valueOf()` first), not as a
+    // template would convert it (`toString()` first)
+    // eslint-disable-next-line no-implicit-coercion, prefer-template -- see above
+    const value = "" + cookie.toString();
+    validateHeaderValue("Set-Cookie", value);
+    return value;
   }
 
   /**

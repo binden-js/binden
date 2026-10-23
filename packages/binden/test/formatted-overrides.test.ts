@@ -120,6 +120,19 @@ const failures: [string, (response: BindenResponse) => unknown][] = [
     (r): unknown => r.writeHead(200, revoked() as never),
   ],
   [
+    "writeHead() of a cookie whose value converts with a line break",
+    (r): unknown => {
+      // Its `toString()` would pass the check of Node.js
+      r.cookies.add({
+        toString: (): unknown => ({
+          valueOf: (): string => "v=1\r\nX-Injected: 1",
+          toString: (): string => "v=1",
+        }),
+      } as never);
+      return r.writeHead(200);
+    },
+  ],
+  [
     "writeHeader()",
     (r): unknown => r.writeHeader(Object.create(null) as never),
   ],
@@ -234,6 +247,19 @@ suite("The methods that binden defines over those of Node.js", () => {
             toString(): string {
               throw own;
             },
+          } as never);
+          return r.writeHead(200);
+        },
+      ],
+      [
+        "writeHead() of the conversion of the value of a cookie",
+        (r, own): unknown => {
+          r.cookies.add({
+            toString: (): unknown => ({
+              valueOf(): never {
+                throw own;
+              },
+            }),
           } as never);
           return r.writeHead(200);
         },
