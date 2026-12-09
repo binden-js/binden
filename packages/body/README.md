@@ -171,10 +171,10 @@ body of frames that each declare a large window would cost much more memory and 
 than its size. Each frame that needs a decoder is charged its window, or its `Frame_Content_Size`
 when smaller, and at least 256 KiB: a request has at most 256 decoders (e.g. of frames of a few
 bytes each), and 8 of frames that declare a window of 8 MiB and no size. The next one gets the same
-`413` (`zstd_frames`), before its decoder gets any byte. An empty frame (whose blocks are all empty,
-of a declared size of 0 if any) needs no decoder and is not charged: the parser checks it as a
-decoder would (its reserved bit, no dictionary, a window within 8 MiB, its blocks, and a checksum
-that is that of no content).
+`413` (`zstd_frames`), before its decoder gets any byte. Frames made up of empty raw or RLE
+blocks with a declared size of zero or no size need no decoder. The parser checks their reserved
+bit, dictionary ID, window, block headers and checksum. Compressed blocks require a payload with
+literals and sequences sections, even when they decode to zero bytes.
 
 ## Custom `parse`
 

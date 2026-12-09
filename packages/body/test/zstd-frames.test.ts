@@ -82,10 +82,9 @@ function frames(count: number, make: (index: number) => Buffer): Buffer {
 }
 
 /**
- * A frame of a window of 1 KiB of raw blocks of `texts` and an empty last
- * block (whose end the decoder of Node.js does not check against the
- * declared size when it gets the frame in pieces): it declares `declared`
- * bytes of content in 4 bytes (8 when `long`), or nothing when `null`
+ * A frame with a 1 KiB window, raw blocks of `texts` and an empty last
+ * block. It declares `declared` bytes of content in 4 bytes (8 when `long`),
+ * or nothing when `null`
  */
 function sized(
   texts: readonly string[],
@@ -113,11 +112,14 @@ function sized(
   ]);
 }
 
-/** Whether an error is the refusal of a frame whose content is not of its declared size */
+/** Whether Binden or the native decoder refused a size mismatch in the test frame */
 function missized(error: unknown): boolean {
   return (
     error instanceof Error &&
-    error.message === "The content of a zstd frame is not of its declared size"
+    (error.message ===
+      "The content of a zstd frame is not of its declared size" ||
+      (error as NodeJS.ErrnoException).code ===
+        "ZSTD_error_corruption_detected")
   );
 }
 
@@ -674,10 +676,9 @@ suite("BodyParser (zstd frames)", () => {
     const outcome = await decode([compensating]);
     ok(missized(outcome.error));
     // The decoder of the next frame never starts
-    deepStrictEqual(
-      [outcome.content, outcome.decoders, outcome.writes],
-      ["ab", 1, 2],
-    );
+    deepStrictEqual([outcome.decoders, outcome.writes], [1, 2]);
+    // Native decoders may reject the frame before emitting its decoded prefix.
+    ok("ab".startsWith(outcome.content));
     deepStrictEqual(
       await decode([Buffer.concat([sized(["ab"], 2n), sized(["cde"], 3n)])]),
       { content: "abcde", error: null, decoders: 2, writes: 4 },
@@ -685,8 +686,7 @@ suite("BodyParser (zstd frames)", () => {
   });
 
   test("a frame that produces more than its declared size fails at once, before more than its size goes on", async () => {
-    // Larger than its window (and its blocks): the decoder of Node.js
-    // decodes it through a ring buffer, and does not check its size
+    // The decoded content spans several windows and exceeds its declared size.
     const texts = Array.from({ length: 6 }, () => "a".repeat(1000));
     const over = sized(texts, 5000n);
     const whole = await decode([over, one()]);
@@ -781,10 +781,9 @@ const emptyFrames: readonly [string, Buffer][] = [
   ],
   ["the unused bit", hex("10 68 010000")],
   ["an RLE block of no byte", hex("00 68 030000 61")],
-  ["a compressed block of no byte", hex("00 68 050000")],
   [
-    "empty blocks of each type, a checksum",
-    hex("04 00 000000 020000 61 040000 010000 99e9d851"),
+    "empty raw and RLE blocks, a checksum",
+    hex("04 00 000000 020000 61 010000 99e9d851"),
   ],
 ];
 
@@ -867,7 +866,6 @@ const craftedFrame: fc.Arbitrary<ICrafted> = fc
       fc.constantFrom(
         "000000",
         "020000 61",
-        "040000",
         "060000",
         "080000 62",
         "0a0000 63",
@@ -911,6 +909,21 @@ const craftedFrame: fc.Arbitrary<ICrafted> = fc
   });
 
 suite("BodyParser (empty zstd frames)", () => {
+  test("refuses a compressed block with no literals or sequences section before decoding", async () => {
+    for (const frame of [hex("00 68 050000"), hex("00 68 040000 090000 61")]) {
+      for (const chunks of [[frame], bytewise(frame)]) {
+        const outcome = await decode(chunks);
+        deepStrictEqual(outcome.error, new Error("Invalid zstd frame"));
+        deepStrictEqual([outcome.content, outcome.decoders], ["", 0]);
+      }
+      const reply = await post(frame, "zstd");
+      deepStrictEqual([reply.status, reply.connection], [400, "close"]);
+    }
+    // A compressed block with an empty literals and sequences section is valid.
+    const emptyCompressed = hex("00 68 150000 0000");
+    deepStrictEqual(await post(emptyCompressed, "zstd"), accepted(""));
+  });
+
   test("1024 empty frames of every kind get no decoder, and are an empty body", async () => {
     for (const [name, frame] of emptyFrames) {
       // As Node.js decodes them
@@ -976,10 +989,10 @@ suite("BodyParser (empty zstd frames)", () => {
   });
 
   test("the empty blocks before the first block of content are left out of its decoder, which gets a head of 21 bytes at most", async () => {
-    // Raw, RLE and compressed empty blocks, then "hello" (and its checksum),
+    // Empty raw and RLE blocks, then "hello" (and its checksum),
     // of the largest header: a dictionary ID of 0 in 4 bytes, and a size of
     // 0 in 8 bytes (which a frame of content contradicts)
-    const empties = "000000 020000 61 040000 ".repeat(1000);
+    const empties = "000000 020000 61 ".repeat(1000);
     const hello = hex(`07 00 00000000 ${empties} 290000 68656c6c6f a36d9f88`);
     deepStrictEqual(decodedByNode(hello).toString(), "hello");
     const write = mock.method(ZstdDecompress.prototype, "write");

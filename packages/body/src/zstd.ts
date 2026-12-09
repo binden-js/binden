@@ -350,14 +350,10 @@ export class ZstdFrames {
   }
 
   /**
-   * The content of a block: the byte that an RLE block repeats. The decoder
-   * refuses a block of the reserved type. The first block that is not empty
-   * (of `Block_Size` 0: a raw or compressed block of no byte, or an RLE block
-   * that repeats a byte no time) starts the decoder of the frame. Its head
-   * is therefore never the whole frame: the decoder decodes it as a stream,
-   * where an empty block produces nothing (in one pass, which it does for a
-   * whole frame of a known size that it gets at once, an empty compressed
-   * block is corrupt).
+   * The content of a block: the byte that an RLE block repeats. Raw blocks
+   * with no bytes and RLE blocks with zero repetitions need no decoder.
+   * A compressed block must carry a literals section and a sequences section
+   * (RFC 8878, section 3.1.1.3), even if it produces no bytes.
    */
   #block(): void {
     const header = this.#field.readUIntLE(0, 3);
@@ -368,6 +364,7 @@ export class ZstdFrames {
     // content a window of none)
     if (
       type === 3 ||
+      (type === 2 && size === 0) ||
       (type === 1 ? 1 : size) > Math.min(this.#window, ZSTD_BLOCK_MAX)
     ) {
       throw formatStack(new Error(ZSTD_INVALID));
