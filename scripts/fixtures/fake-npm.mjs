@@ -50,7 +50,12 @@ function fail(code) {
   process.exit(1);
 }
 
-function view([spec]) {
+function tags() {
+  const file = `${env.FAKE_NPM_REGISTRY}.tags`;
+  return existsSync(file) ? readJSON(file) : {};
+}
+
+function view([spec, field]) {
   const error = env.FAKE_NPM_VIEW_ERROR;
   if (
     error &&
@@ -62,7 +67,7 @@ function view([spec]) {
     }
     fail(error);
   }
-  const document = registry()[spec];
+  const document = field === "dist-tags" ? tags()[spec] : registry()[spec];
   if (typeof document === "undefined") {
     fail("E404");
   }
@@ -72,6 +77,10 @@ function view([spec]) {
 function publish([file, ...options]) {
   const data = readFileSync(file);
   const { manifest } = inspectTarball(data);
+  const tagIndex = options.indexOf("--tag");
+  if (tagIndex === -1 && manifest.version.includes("-")) {
+    fail("EPRERELEASE");
+  }
   if (manifest.name === env.FAKE_NPM_FAIL_PUBLISH) {
     fail("E500");
   }
@@ -84,6 +93,11 @@ function publish([file, ...options]) {
       dist: { integrity: integrity(data) },
     };
     writeFileSync(env.FAKE_NPM_REGISTRY, JSON.stringify(documents));
+    const distTags = tags();
+    const tag = tagIndex === -1 ? "latest" : options[tagIndex + 1];
+    distTags[manifest.name] ??= {};
+    distTags[manifest.name][tag] = manifest.version;
+    writeFileSync(`${env.FAKE_NPM_REGISTRY}.tags`, JSON.stringify(distTags));
   }
 }
 

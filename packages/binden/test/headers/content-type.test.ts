@@ -152,15 +152,24 @@ suite("ContentType", () => {
       "a;b",
     ]);
     deepStrictEqual(parse(`${form}; boundary="a\\"b"`), [form, null, `a"b`]);
-    // The first of a repeated parameter
-    deepStrictEqual(parse(`${form}; boundary=one; boundary=two`), [
-      form,
-      null,
-      "one",
-    ]);
+    deepStrictEqual(parse(`${form}; boundary=one; BOUNDARY=two`), null);
     // No value
     deepStrictEqual(parse(`${form}; boundary=; charset=utf-8`), null);
     deepStrictEqual(parse(`${form}; boundary`), null);
+  });
+
+  test("preserves multipart boundaries and quoted parameters", () => {
+    for (const subtype of ["mixed", "related", "form-data"]) {
+      const field = `multipart/${subtype}; boundary=abc; type="application/json"; vendor=""`;
+      deepStrictEqual(ContentType.fromString(field)?.toString(), field);
+      deepStrictEqual(ContentType.fromString(`multipart/${subtype}`), null);
+    }
+    deepStrictEqual(ContentType.fromString('text/plain; invalid="'), null);
+    deepStrictEqual(ContentType.fromString("text/plain; x=a\rb"), null);
+    const custom = ContentType.fromString(
+      "multipart/related; boundary=abc; charset=utf-8",
+    );
+    deepStrictEqual(custom?.parameters, { boundary: "abc", charset: "utf-8" });
   });
 
   test(".toString() (quotes a boundary that is not a token)", () => {
@@ -239,7 +248,7 @@ suite("ContentType", () => {
 
     // Every parameter is kept, by its name in lowercase
     const parsed = ContentType.fromString(
-      "text/plain; Format=flowed; charset=UTF-8; delsp=yes; a b=c",
+      "text/plain; Format=flowed; charset=UTF-8; delsp=yes",
     );
     deepStrictEqual(parsed?.parameters, {
       format: "flowed",
@@ -259,5 +268,6 @@ suite("ContentType", () => {
     );
     // Not a media type
     deepStrictEqual(ContentType.fromString("text"), null);
+    deepStrictEqual(ContentType.fromString("text/plain; a b=c"), null);
   });
 });

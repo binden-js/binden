@@ -437,6 +437,9 @@ const app = new Binden().route("/assets/*path", (context) =>
   and the open, is not prevented.
 - Without `root`, the path is trusted as it is: never pass a path from the request then.
 - `immutable` (with `max_age`) suits the files whose names change with their content only.
+- Set `validator` to a strong ETag derived from the exact bytes when clients need to resume
+  downloads. A date in `If-Range` results in a full response because distinct files can share
+  a modification second.
 
 ## Compression
 

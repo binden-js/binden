@@ -279,7 +279,7 @@ suite("Lifecycle", () => {
           ok(!("content-type" in response.headers));
           ok(!("etag" in response.headers));
           deepStrictEqual(response.headers["content-length"], "0");
-          deepStrictEqual(response.headers["x-kept"], "1");
+          ok(!("x-kept" in response.headers));
           await captured.waitFor(
             "The provided `error_handler` has not settled in time",
           );
@@ -301,6 +301,8 @@ suite("Lifecycle", () => {
         {
           error_handler: async (context: Context): Promise<void> => {
             context.response.setHeader("Content-Type", "text/html");
+            context.response.setHeader("X-Secret", "sensitive");
+            context.response.setHeader("Set-Cookie", "session=sensitive");
             await handlers[context.url.pathname]?.();
           },
         },
@@ -314,6 +316,8 @@ suite("Lifecycle", () => {
             const response = await send(port, { path });
             deepStrictEqual([response.status, response.body], [500, ""]);
             ok(!("content-type" in response.headers));
+            ok(!("x-secret" in response.headers));
+            ok(!("set-cookie" in response.headers));
           }
           await captured.waitFor("The provided `error_handler` has failed");
         },

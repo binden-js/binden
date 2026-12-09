@@ -224,7 +224,10 @@ export class Accept implements IAccept {
    * the parameters are case-insensitive, and so is the value of `charset`
    * only (RFC 9110, section 8.3.1): the other values are compared as they are.
    */
-  static #specificity(range: Accept, media: IMediaType): number | null {
+  static #specificity(
+    range: Accept,
+    media: IMediaType,
+  ): readonly [number, number] | null {
     const [type = "", subtype = ""] = range.type.toLowerCase().split("/");
     const parameters = [...range.#parameters];
     const level = type === "*" ? 0 : subtype === "*" ? 1 : 2;
@@ -241,7 +244,7 @@ export class Accept implements IAccept {
     ) {
       return null;
     }
-    return level * 1000 + parameters.length;
+    return [level, parameters.length];
   }
 }
 

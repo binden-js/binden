@@ -89,6 +89,7 @@ import {
 } from "node:http";
 import { contentDigests, representationDigests } from "./digests.js";
 import { described, formatting, objectOf } from "./formatting.js";
+import { format, types } from "node:util";
 import {
   isArrayBuffer,
   isDataView,
@@ -100,7 +101,6 @@ import { BindenRequest } from "./request.js";
 import ContentType from "./headers/content-type.js";
 import { brandResponses } from "./brands.js";
 import { createHash } from "node:crypto";
-import { format } from "node:util";
 import { isStatus } from "./status.js";
 import { parseHttpDate } from "./headers/http-date.js";
 import { property } from "./property.js";
@@ -3234,7 +3234,14 @@ export class BindenResponse<
     const monitored =
       event === "error" && intrinsic.listenerCount.call(this, "error") === 0;
     try {
-      parent.emit.call(this, monitored ? errorMonitor : event, ...args);
+      if (monitored) {
+        parent.emit.call(this, errorMonitor, ...args);
+        for (const listener of rawListenersOf(this, "error")) {
+          Reflect.apply(listener, this, args);
+        }
+      } else {
+        parent.emit.call(this, event, ...args);
+      }
     } catch (error: unknown) {
       const failure = this.#observe(event, snapshot, args);
       if (failure !== null) {
@@ -3904,6 +3911,14 @@ export class BindenResponse<
         ? jsonText(data)
         : formatting(() => stringify(data));
     if (typeof body !== "string") {
+      if (types.isPromise(body)) {
+        // Invalid asynchronous serializers still need rejection handling.
+        const ignored = (): void => {
+          // The serializer's invalid return is reported by the TypeError below.
+        };
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises -- the intrinsic receives a rejection handler
+        Promise.prototype.then.call(body, ignored, ignored);
+      }
       throw formatStack(new TypeError("The JSON text is not a string"));
     }
     await this.#sendAs(body, ct_json);

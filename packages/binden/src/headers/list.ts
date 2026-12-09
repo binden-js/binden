@@ -290,15 +290,23 @@ export function weighted(input?: string[] | string): IWeighted[] {
 export function preferred<T extends { readonly q_value: number | null }>(
   offers: readonly string[],
   elements: readonly T[],
-  specificity: (element: T, offer: string) => number | null,
+  specificity: (
+    element: T,
+    offer: string,
+  ) => readonly [number, number] | number | null,
 ): string | false {
+  const compare = (
+    a: readonly [number, number],
+    b: readonly [number, number],
+  ): number => a[0] - b[0] || a[1] - b[1];
   let best: string | false = false;
-  let rank = { q: 0, s: 0, index: 0 };
+  let rank = { q: 0, s: [0, 0] as readonly [number, number], index: 0 };
   for (const offer of offers) {
     let match: typeof rank | null = null;
     for (const [index, item] of elements.entries()) {
-      const s = specificity(item, offer);
-      if (s !== null && (match === null || s > match.s)) {
+      const score = specificity(item, offer);
+      const s = typeof score === "number" ? ([score, 0] as const) : score;
+      if (s !== null && (match === null || compare(s, match.s) > 0)) {
         match = { q: item.q_value ?? 1, s, index };
       }
     }
@@ -308,8 +316,8 @@ export function preferred<T extends { readonly q_value: number | null }>(
       match.q > 0 &&
       (match.q > rank.q ||
         (match.q === rank.q &&
-          (match.s > rank.s ||
-            (match.s === rank.s && match.index < rank.index))))
+          (compare(match.s, rank.s) > 0 ||
+            (compare(match.s, rank.s) === 0 && match.index < rank.index))))
     ) {
       best = offer;
       rank = match;

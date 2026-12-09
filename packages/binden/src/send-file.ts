@@ -17,7 +17,7 @@ import { contentTypeOf } from "./mime.js";
 import { fileURLToPath } from "node:url";
 import { formatStack } from "./exchange.js";
 import { parseHttpDate } from "./headers/http-date.js";
-import { split } from "./headers/list.js";
+import { trimOws } from "./headers/list.js";
 
 /** The options of `BindenResponse.sendFile()` */
 export interface ISendFileOptions {
@@ -347,21 +347,36 @@ async function openFile({ file, contained }: ILocation): Promise<FileHandle> {
  * Whether a list of entity-tags (or `*`, as the representation exists) matches
  * an `ETag`, by the strong or the weak comparison (RFC 9110, section 8.8.3.2)
  */
+const entityTag = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"/u;
+
 export function matches(
   list: string,
   etag: string | null,
   strong: boolean,
 ): boolean {
-  if (list.trim() === "*") {
+  if (trimOws(list) === "*") {
     return true;
   } else if (etag === null || (strong && etag.startsWith("W/"))) {
     return false;
   }
   const opaque = etag.replace(/^W\//u, "");
-  return split(list, ",").some((value) => {
-    const tag = value.trim();
-    return strong ? tag === etag : tag.replace(/^W\//u, "") === opaque;
-  });
+  let matched = false;
+  let rest = trimOws(list);
+  while (rest !== "") {
+    if (!rest.startsWith(",")) {
+      const tag = entityTag.exec(rest)?.[0];
+      if (typeof tag === "undefined") {
+        return false;
+      }
+      matched ||= strong ? tag === etag : tag.replace(/^W\//u, "") === opaque;
+      rest = trimOws(rest.slice(tag.length));
+      if (rest !== "" && !rest.startsWith(",")) {
+        return false;
+      }
+    }
+    rest = trimOws(rest.slice(1));
+  }
+  return matched;
 }
 
 /**
@@ -436,29 +451,18 @@ export function preconditionsOf(
 
 /**
  * Whether `If-Range`, when sent, matches the file (RFC 9110, section 13.1.5):
- * its strong `ETag`, or exactly its `Last-Modified` when that is a strong
- * validator
+ * its strong `ETag`. File metadata alone does not make an HTTP-date strong.
  */
-function ifRange(
-  raw: string[] | string | undefined,
-  etag: unknown,
-  lm: Date | null,
-): boolean {
+function ifRange(raw: string[] | string | undefined, etag: unknown): boolean {
   // Sent more than once, it is invalid: it does not match
-  const value = typeof raw === "string" ? raw.trim() : "";
   if (typeof raw === "undefined") {
     return true;
-  } else if (value.startsWith(`"`) || value.startsWith("W/")) {
-    // An entity-tag matches a strong `ETag` of the response only
-    return etag === value && !value.startsWith("W/");
   }
-  // An HTTP-date matches the `Last-Modified` exactly, when it is a strong
-  // validator: at least a second before now (RFC 9110, section 8.8.2.2)
-  const now = Math.floor(Date.now() / 1000) * 1000;
+  const value = typeof raw === "string" ? trimOws(raw) : "";
   return (
-    lm !== null &&
-    parseHttpDate(value)?.getTime() === lm.getTime() &&
-    now - lm.getTime() >= 1000
+    value.startsWith(`"`) &&
+    etag === value &&
+    entityTag.exec(value)?.[0] === value
   );
 }
 
@@ -513,6 +517,14 @@ function remove(response: BindenResponse, names: readonly string[]): void {
     }
   }
 }
+
+/** Headers of file content that must not describe an empty replacement. */
+const replacedFileContent = [
+  "Content-Encoding",
+  "Trailer",
+  ...contentDigests,
+  ...representationDigests,
+];
 
 /** The validators, caching and representation headers of a file */
 function setHeaders(
@@ -639,11 +651,7 @@ export async function sendFileTo(
     if (representation.status !== null) {
       // Without the digests and the trailers (which Node.js refuses without
       // chunks) of the representation that it replaces
-      remove(response, [
-        "Trailer",
-        ...contentDigests,
-        ...representationDigests,
-      ]);
+      remove(response, replacedFileContent);
       await response.status(representation.status).send();
       return;
     }
@@ -665,12 +673,7 @@ export async function sendFileTo(
       // Empty, also for `HEAD` (which would keep the length of a body), and
       // without the coding, the digests (e.g. of a precompressed file) nor
       // the trailers of the file, whose representation it replaces
-      remove(response, [
-        "Content-Encoding",
-        "Trailer",
-        ...contentDigests,
-        ...representationDigests,
-      ]);
+      remove(response, replacedFileContent);
       await response.status(failed).setHeader("Content-Length", 0).send();
       return;
     } else if (method === "HEAD") {
@@ -686,7 +689,7 @@ export async function sendFileTo(
       method !== "GET" ||
       status !== 200 ||
       representation.coding !== null ||
-      !ifRange(headers["if-range"], etag, lm)
+      !ifRange(headers["if-range"], etag)
         ? []
         : req instanceof BindenRequest
           ? req.range
@@ -695,11 +698,7 @@ export async function sendFileTo(
 
     if (range === "unsatisfiable") {
       // Empty: without the digests nor the trailers of the file
-      remove(response, [
-        "Trailer",
-        ...contentDigests,
-        ...representationDigests,
-      ]);
+      remove(response, replacedFileContent);
       const cr = new ContentRange({ size }).toString();
       await response.setHeader("Content-Range", cr).status(416).send();
       return;

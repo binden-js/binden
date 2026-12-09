@@ -33,7 +33,18 @@ export function negotiate(
   offers: readonly ICompressEncodings[],
 ): ICompressEncodings | "identity" | false {
   // No element names an offer without the header: `identity` is chosen
-  const elements = AcceptEncoding.fromString(header);
+  // Resolve duplicates in wire order, before sorting can change their weight.
+  const seen = new Set<string>();
+  const elements = (header ?? "").split(",").flatMap((part) =>
+    AcceptEncoding.fromString(part).filter(({ encoding }) => {
+      const key = canonical(encoding);
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    }),
+  );
   let best: ICompressEncodings | null = null;
   let weight = 0;
   for (const offer of offers) {

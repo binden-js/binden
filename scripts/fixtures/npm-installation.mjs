@@ -9,12 +9,12 @@ import { pathToFileURL } from "node:url";
 
 // The entry point of the node-tar of the npm that comes with Node.js (as `require()`
 // loads it), which must be there
-function realTar() {
+function bundledDependency(name) {
   const npm =
     process.platform === "win32"
       ? join(dirname(process.execPath), "node_modules", "npm")
       : join(dirname(dirname(process.execPath)), "lib", "node_modules", "npm");
-  return createRequire(join(npm, "package.json")).resolve("tar");
+  return createRequire(join(npm, "package.json")).resolve(name);
 }
 
 /**
@@ -24,16 +24,18 @@ function realTar() {
  */
 export function npmInstallation(dir, cli) {
   const npm = join(dir, "npm");
-  const tar = join(npm, "node_modules", "tar");
   mkdirSync(join(npm, "bin"), { recursive: true });
-  mkdirSync(tar, { recursive: true });
   writeFileSync(join(npm, "package.json"), JSON.stringify({ name: "npm" }));
   const path = join(npm, "bin", "npm-cli.js");
   writeFileSync(path, `import(${JSON.stringify(pathToFileURL(cli).href)});\n`);
-  writeFileSync(join(tar, "package.json"), JSON.stringify({ name: "tar" }));
-  writeFileSync(
-    join(tar, "index.js"),
-    `module.exports = require(${JSON.stringify(realTar())});\n`,
-  );
+  for (const name of ["tar", "semver"]) {
+    const dependency = join(npm, "node_modules", name);
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, "package.json"), JSON.stringify({ name }));
+    writeFileSync(
+      join(dependency, "index.js"),
+      `module.exports = require(${JSON.stringify(bundledDependency(name))});\n`,
+    );
+  }
   return path;
 }

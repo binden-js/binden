@@ -657,6 +657,29 @@ suite("Trusted proxies", () => {
     }
   });
 
+  test("HTTP/1.1 requires a valid wire Host even with an effective authority", () => {
+    for (const [target, fields] of [
+      ["http://example.test/", []],
+      ["http://example.test/", [["Host", "invalid.test/path"]]],
+      [
+        "/",
+        [
+          ["Host", "invalid.test/path"],
+          ["Forwarded", "for=192.0.2.1;host=valid.test"],
+        ],
+      ],
+    ] satisfies [string, [string, string][]][]) {
+      const request = create(1, fields, { url: target });
+      request.httpVersion = "1.1";
+      throws(() => request.URL, badRequest);
+    }
+    const valid = create(false, [["Host", "wire.test"]], {
+      url: "http://effective.test/",
+    });
+    valid.httpVersion = "1.1";
+    deepStrictEqual(valid.URL.host, "effective.test");
+  });
+
   test("a real connection", { timeout: 10_000 }, async () => {
     const options = validateRequestOptions({
       trust_proxy: { trust: true, headers: "x-forwarded" },

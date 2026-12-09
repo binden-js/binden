@@ -1,5 +1,8 @@
 {
-  "branches": ["main"],
+  "branches": [
+    "main",
+    { "name": "next", "channel": "next", "prerelease": "rc" }
+  ],
   "plugins": [
     [
       "@semantic-release/commit-analyzer",
@@ -142,7 +145,6 @@
         "prepareCmd": "node scripts/release.mjs version ${nextRelease.version} && node scripts/release.mjs publish \"$RELEASE_DIR\" --dry-run",
         "publishCmd": "node scripts/release.mjs publish \"$RELEASE_DIR\""
       }
-    ],
-    "@semantic-release/github"
+    ]
   ]
 }

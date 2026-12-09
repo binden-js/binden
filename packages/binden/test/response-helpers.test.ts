@@ -88,6 +88,16 @@ suite("BindenResponse helpers", () => {
       );
     deepStrictEqual(rejected, failing);
 
+    const asynchronous = (): string =>
+      Promise.reject(new Error("asynchronous stringify")) as unknown as string;
+    const refused = await detached()
+      .json({}, asynchronous)
+      .then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+    deepStrictEqual(refused, new TypeError("The JSON text is not a string"));
+
     const handled = server.handle((_request, res) =>
       res.json({ n: 1n }, (data) => `{"n":${String(data.n)}}`),
     );

@@ -23,9 +23,15 @@ import fsp, {
   writeFile,
 } from "node:fs/promises";
 import { join, posix, relative, win32 } from "node:path";
-import { preconditionsOf, relativeSegments, within } from "../src/send-file.js";
+import {
+  matches,
+  preconditionsOf,
+  relativeSegments,
+  within,
+} from "../src/send-file.js";
 import type { IncomingMessage } from "node:http";
 import { contentTypeOf } from "../src/mime.js";
+import { gzipSync } from "node:zlib";
 import { kSeal } from "../src/seal.js";
 import { pathToFileURL } from "node:url";
 import { syncBuiltinESMExports } from "node:module";
@@ -509,7 +515,7 @@ suite("sendFile", () => {
     const file = join(root, "index.html");
     const send = async (
       options: ISendFileOptions,
-      headers: Record<string, string> = {},
+      headers: Record<string, string | string[]> = {},
       etag = "",
     ): Promise<[number, unknown, string]> => {
       const handled = server.handle(async (_request, response) => {
@@ -534,6 +540,15 @@ suite("sendFile", () => {
       weak,
       html,
     ]);
+    // IncomingMessage normally joins field lines; a response can also receive
+    // a request whose headers have already been interpreted by middleware.
+    const handled = server.handle(async (request, response) => {
+      Object.assign(request.headers, { "if-range": [weak, weak] });
+      await response.sendFile(file);
+    });
+    const repeated = await server.request({ headers: range });
+    deepStrictEqual(await handled, null);
+    deepStrictEqual([repeated.status, repeated.body.toString()], [200, html]);
     deepStrictEqual(await send({ etag: false }), [200, null, html]);
     deepStrictEqual(await send({ etag: false }, { "If-None-Match": "*" }), [
       304,
@@ -725,7 +740,6 @@ suite("sendFile", () => {
 
   test("options (`last_modified`)", async () => {
     const file = join(tmp, "outside.txt");
-    // A strong `Last-Modified`
     const seconds = Math.floor(Date.now() / 1000) * 1000 - 3600 * 1000;
     await utimes(file, new Date(seconds), new Date(seconds));
     const lm = new Date(seconds).toUTCString();
@@ -741,7 +755,7 @@ suite("sendFile", () => {
 
     deepStrictEqual(await send({}, { "If-Modified-Since": lm }), [304, lm]);
     deepStrictEqual(await send({}, { "If-Unmodified-Since": old }), [412, lm]);
-    deepStrictEqual(await send({}, { ...range, "If-Range": lm }), [206, lm]);
+    deepStrictEqual(await send({}, { ...range, "If-Range": lm }), [200, lm]);
     // Without it, the dates do not apply
     const none = { last_modified: false };
     deepStrictEqual(await send(none, {}), [200, null]);
@@ -754,6 +768,81 @@ suite("sendFile", () => {
       200,
       null,
     ]);
+  });
+
+  test("resuming a same-second replacement uses the complete new file", async () => {
+    const file = join(root, "resume.txt");
+    const mtime = new Date("2025-01-01T00:00:00.123Z");
+    await writeFile(file, "AAAA");
+    await utimes(file, mtime, mtime);
+    const first = await serve(file);
+    const validator = first.headers["last-modified"];
+    ok(typeof validator === "string");
+    await writeFile(file, "BBBB");
+    const nextMtime = new Date(mtime.getTime() + 350);
+    await utimes(file, nextMtime, nextMtime);
+    const resumed = await serve(
+      file,
+      {},
+      {
+        headers: { Range: "bytes=2-3", "If-Range": validator },
+      },
+    );
+    const client =
+      resumed.status === 206
+        ? Buffer.concat([first.body.subarray(0, 2), resumed.body])
+        : resumed.body;
+    deepStrictEqual(
+      [resumed.status, resumed.headers["last-modified"], client.toString()],
+      [200, validator, "BBBB"],
+    );
+    const strong = await serve(
+      file,
+      { validator: '"b"' },
+      {
+        headers: { Range: "bytes=2-3", "If-Range": '"b"' },
+      },
+    );
+    deepStrictEqual([strong.status, strong.body.toString()], [206, "BB"]);
+  });
+
+  test("an empty 416 has no file coding or trailer", async () => {
+    const file = join(root, "range.gz");
+    const contents = gzipSync("sample");
+    await writeFile(file, contents);
+    const handled = server.handle(async (_request, response) => {
+      response.set({ "Content-Encoding": "gzip", Trailer: "X-Trailer" });
+      await response.sendFile(file);
+    });
+    const {
+      status: code,
+      headers,
+      body,
+    } = await server.request({
+      headers: { Range: "bytes=999-" },
+    });
+    deepStrictEqual(await handled, null);
+    deepStrictEqual(
+      [
+        code,
+        headers["content-range"],
+        headers["content-encoding"] ?? null,
+        headers.trailer ?? null,
+        headers["content-length"],
+        body.toString(),
+      ],
+      [416, `bytes */${contents.length}`, null, null, "0", ""],
+    );
+  });
+
+  test("entity-tag lists keep backslashes and commas inside quoted tags", () => {
+    const header = '"a,\\", "b"';
+    ok(matches(header, '"b"', true));
+    ok(matches(header, 'W/"b"', false));
+    ok(matches(header, '"a,\\"', true));
+    ok(matches(` , ${header}, \t`, '"b"', true));
+    deepStrictEqual(matches(`${header}, bad`, '"b"', true), false);
+    deepStrictEqual(matches('"b" "c"', '"b"', true), false);
   });
 
   test("options (`Cache-Control`)", async () => {

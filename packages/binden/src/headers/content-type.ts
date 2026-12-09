@@ -1,8 +1,11 @@
 import {
   checkFieldValue,
   fieldValue,
+  quote,
   split,
   stringOf,
+  token,
+  trimOws,
   unquote,
 } from "./list.js";
 import { described, formatting, objectOf } from "../formatting.js";
@@ -18,7 +21,7 @@ export interface IContentType {
    */
   charset?: string | null;
   /**
-   * The `boundary` parameter: required by `multipart/form-data`, ignored for
+   * The `boundary` parameter: required by `multipart/*`, ignored for
    * any other type
    */
   boundary?: string | null;
@@ -26,13 +29,10 @@ export interface IContentType {
   parameters?: Readonly<Record<string, string>>;
 }
 
-const token = "[!#$%&'*+.^_`|~\\w-]+";
-
 /** `type/subtype` */
-const mediaType = new RegExp(`^${token}/${token}$`, "u");
+const mediaType = /^[!#$%&'*+.^_`|~\w-]+\/[!#$%&'*+.^_`|~\w-]+$/u;
 
-/** The name of a parameter */
-const parameterName = new RegExp(`^${token}$`, "u");
+const quoted = /^"(?:[^"\\]|\\.)*"$/u;
 
 /**
  * A valid media type (converted once, see `stringOf()`), its options, and all
@@ -92,7 +92,7 @@ export class ContentType implements IContentType {
     return this.#charset;
   }
 
-  /** The `boundary` of `multipart/form-data`, or `null` for any other type */
+  /** The `boundary` of a multipart media type, or `null` otherwise */
   public get boundary(): string | null {
     return this.#boundary;
   }
@@ -110,7 +110,7 @@ export class ContentType implements IContentType {
     return [
       this.type,
       ...[...this.#parameters].map(
-        ([name, value]) => `${name}=${ContentType.#quote(value)}`,
+        ([name, value]) => `${name}=${quote(value)}`,
       ),
     ].join("; ");
   }
@@ -122,18 +122,29 @@ export class ContentType implements IContentType {
    */
   public static fromString(input?: string): ContentType | null {
     checkFieldValue(input);
-    const [rawType = "", ...rest] = split(input ?? "", ";");
-    const type = rawType.trim().toLowerCase();
+    if (typeof input === "undefined" || !fieldValue.test(input)) {
+      return null;
+    }
+    const [rawType = "", ...rest] = split(input, ";");
+    const type = trimOws(rawType).toLowerCase();
 
     // Parameter names are case-insensitive (RFC 9110, section 5.6.6)
     const parameters = new Map<string, string>();
-    for (const parameter of rest) {
+    for (const parameter of rest.filter((part) => trimOws(part) !== "")) {
       const index = parameter.indexOf("=");
-      const name = parameter.slice(0, Math.max(index, 0)).trim().toLowerCase();
-      if (parameterName.test(name) && !parameters.has(name)) {
-        const value = unquote(parameter.slice(index + 1).trim());
-        parameters.set(name, name === "charset" ? value.toLowerCase() : value);
+      const name = trimOws(
+        parameter.slice(0, Math.max(index, 0)),
+      ).toLowerCase();
+      const raw = trimOws(parameter.slice(index + 1));
+      if (
+        !token.test(name) ||
+        parameters.has(name) ||
+        !(token.test(raw) || quoted.test(raw))
+      ) {
+        return null;
       }
+      const value = unquote(raw);
+      parameters.set(name, name === "charset" ? value.toLowerCase() : value);
     }
 
     const init = {
@@ -143,7 +154,7 @@ export class ContentType implements IContentType {
       parameters: Object.fromEntries(parameters),
     };
     // Checked first: an invalid header (e.g. not a media type, or
-    // `multipart/form-data` without a boundary) creates no error, whose stack
+    // `multipart/*` without a boundary) creates no error, whose stack
     // would be formatted (see `formatStack()`)
     return typeof ContentType.#checked(init) === "string"
       ? null
@@ -183,45 +194,33 @@ export class ContentType implements IContentType {
         all.set(key, stringOf(value));
       }
     }
-    // `boundary` (of `multipart/form-data` only, in any case) and `charset`
-    // (of the other types) are the options themselves
+    // The explicit boundary and charset options take precedence.
     const state: IChecked = {
       type: media,
       charset: null,
       boundary: null,
       parameters: all,
     };
-    if (media.toLowerCase() === "multipart/form-data") {
+    if (media.toLowerCase().startsWith("multipart/")) {
       if (typeof boundary !== "string" || !boundary) {
         return "`boundary` is missing";
       }
       state.boundary = boundary;
       all.set("boundary", boundary);
-      all.delete("charset");
+    } else if (typeof charset === "string" && charset) {
+      state.charset = charset;
+      all.set("charset", charset);
     } else {
-      all.delete("boundary");
-      if (typeof charset === "string" && charset) {
-        state.charset = charset;
-        all.set("charset", charset);
-      } else {
-        all.delete("charset");
-      }
+      all.delete("charset");
     }
     for (const [name, value] of all) {
-      if (!parameterName.test(name)) {
+      if (!token.test(name)) {
         return `Invalid parameter name: ${name}`;
       } else if (!fieldValue.test(value)) {
         return `Invalid value of the parameter ${name}`;
       }
     }
     return state;
-  }
-
-  /** A token as is, anything else as a quoted string */
-  static #quote(value: string): string {
-    return /^[!#$%&'*+.^_`|~\w-]+$/u.test(value)
-      ? value
-      : `"${value.replaceAll(/(?<char>["\\])/gu, "\\$<char>")}"`;
   }
 }
 

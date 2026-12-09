@@ -120,3 +120,12 @@ export function npmTar() {
   }
   return tar;
 }
+
+/** Use the same SemVer implementation that checks npm's dist-tags. */
+export function npmSemver() {
+  const { dir } = resolved();
+  if (dir === null) {
+    throw refuse(resolved());
+  }
+  return createRequire(join(dir, "package.json"))("semver");
+}

@@ -206,10 +206,13 @@ The default error reply is sent with the cookies of the response and the `header
 `Content-Encoding`, `ETag`, …). Each cookie is serialised once, in its own guard (also for the
 empty `500` of a failed error handler): one that fails (its `toString()` throws, or Node.js
 refuses its value) is dropped from `response.cookies` and logged at `warn`, and the error is
-replied with the others. binden 2.0.4 sent the error reply without the cookies (by an `end()`,
-which added none), so that it never read them. When a reply has started, the error cuts it by closing the
-connection, so that the client knows that it is incomplete (it was ended as if it were complete),
-and a reply that has ended is left as it is (its request was destroyed).
+replied with the others. In binden 2.0.4, the error reply, sent by an `end()`, added none of the
+cookies (it never read them), except a Set-Cookie that a failed `send()` had already set: `send()`
+set it from the cookies before it sent or piped its body, so that a send that failed then (e.g. of
+a stream that fails, or of a value whose `toString()` throws) left it to the error reply. When a
+reply has started, the error cuts it by closing the connection, so that the client knows that it
+is incomplete (it was ended as if it were complete), and a reply that has ended is left as it is
+(its request was destroyed).
 
 The type and language of the body that the error replaces are removed as well: an exposed
 `message` is sent as `text/plain; charset=utf-8` (and `json` as `application/json`), never with
@@ -344,7 +347,17 @@ await context.sendFile("<path to file>", { etag: false, content_type: false });
   `304` that the application sends itself has no `Content-Length`. A response without a body no
   longer gets a default `Content-Type`.
 - The cookies of `response.cookies` are added when the headers are sent by any path (`writeHead()`,
-  `write()`, `end()`, a piped stream), not only by `send()`.
+  `write()`, `end()`, `flushHeaders()`, a piped stream), also by the error replies of binden (the
+  default one, the `500` of a failed error handler and the `503` of a deadline), not only by
+  `send()`: binden 2.0.4 added them in `send()` only, e.g. none to the `401` of a `BindenError`
+  thrown once a cookie was added. Delete the cookies that such a reply must not set.
+  Each value is converted once, as Node.js writes a header value in the head (`"" + value`, so by
+  its `valueOf()` first), and checked: one that Node.js refuses (e.g. a `valueOf()` with a line
+  break, which binden 2.0.4 wrote into the head as it is), or whose conversion throws (e.g. a
+  `valueOf()` that throws, after which binden 2.0.4 sent no reply, its error uncaught), refuses the
+  commit, which throws that error (a send rejects with it). An error reply drops a cookie that
+  fails from `response.cookies` (see [The error handler](#the-error-handler)), where binden 2.0.4
+  kept it.
 - `response.cookies.add()` throws a `TypeError` ("`cookie` is not an object: …") for anything but
   an object, also a string: binden 2.0.4 added any value, then failed as the head was sent
   (`null`, `undefined`), or sent it converted as a `Set-Cookie` (a string as it is, a symbol as
@@ -538,9 +551,12 @@ const decodable = (context: Context): void => {
 - `new ContentType({ charset })` throws a `TypeError` for a `charset` that is neither a string nor
   `null` or `undefined` ("`charset` is not a string: …"), for every media type: binden 2.0.4
   dropped it.
-- `ContentType` requires the `boundary` of `multipart/form-data` in any case of the media type
+- `ContentType` requires the `boundary` of every `multipart/*` type in any case of the media type
   (e.g. `Multipart/Form-Data`), and refuses a parameter value that is not a valid field value (a
   control character, or a character above `\xFF`): so does `response.type()`.
+- A malformed or repeated `Content-Type` parameter invalidates the field.
+- `sendFile()` applies `If-Range` only when it matches a strong entity tag. A date or weak
+  tag results in a full response, even if the date equals `Last-Modified`.
 - `new ContentRange({ size: "*" })` without a range throws a `TypeError`: an unsatisfied range
   needs the complete length (`bytes */<size>`).
 - `new Cookie()` throws a `TypeError` for a name, a value or an attribute that would change the
@@ -705,6 +721,10 @@ const invalid = new ValidationError("Invalid email");
   used, where @binden/logger 2.0.3 gave `pino` the object itself, which used a `streamWrite` set
   later for each record, and (with its `pino` 9) a `logMethod` set later for each child that the
   application made afterwards (e.g. one per request). Set the hooks before the logger is created.
+  One case reads more than `pino`. With a `level` formatter and `transport.targets`, `pino` refuses
+  having read only `targets` and their `length`, but the copy has already read the own properties
+  of `transport` and (unless it also has a truthy `target`) its targets and their steps, each once,
+  so that an error of one of those getters replaces the refusal of `pino`.
 - The `err` key, under which `pino` logs an `Error` given as the fields of a record, has the
   default `error` serializer too: the serializer of `pino` logged the message, the stack and
   every property of the error.

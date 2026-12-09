@@ -1258,10 +1258,14 @@ export class Binden<
    */
   async #opaque(context: Context): Promise<void> {
     const { response } = context;
-    // Once (`#representation` may list `Content-Type` as well)
-    for (const name of Binden.#representation) {
+    for (const name of response.getHeaderNames()) {
       response.removeHeader(name);
     }
+    response.cookies.clear();
+    if (this.#request_id?.echo === true) {
+      response.setHeader(this.#request_id.header, context.id);
+    }
+    Binden.#closeUnread(context);
     await this.#empty(context, DefaultErrorCode);
   }
 
@@ -1368,7 +1372,7 @@ export class Binden<
     // Sent like any other response: with its cookies (but those that fail,
     // see `#guardCookies()`), framed by its status
     const reply = (): Promise<void> => {
-      const expose = Boolean(property(error, "expose"));
+      const expose = property(error, "expose") === true;
       const json = property(error, "json");
       const message = property(error, "message");
       if (!expose) {

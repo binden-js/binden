@@ -23,11 +23,19 @@ suite("HTTP-date", () => {
     const now = Date.UTC(2026, 0);
     deepStrictEqual(
       parseHttpDate("Monday, 06-Nov-76 08:49:37 GMT", now)?.getUTCFullYear(),
-      2076,
+      1976,
     );
     deepStrictEqual(
       parseHttpDate("Monday, 06-Nov-77 08:49:37 GMT", now)?.getUTCFullYear(),
       1977,
+    );
+    deepStrictEqual(
+      parseHttpDate("Wednesday, 01-Jan-76 00:00:00 GMT", now)?.getUTCFullYear(),
+      2076,
+    );
+    deepStrictEqual(
+      parseHttpDate("Thursday, 01-Jan-76 00:00:01 GMT", now)?.getUTCFullYear(),
+      1976,
     );
   });
 

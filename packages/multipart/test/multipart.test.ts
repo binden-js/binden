@@ -209,9 +209,9 @@ describe("Multipart", () => {
     }
     equal(reached, false);
 
-    // A parameter that busboy does not parse
+    // An empty parameter is accepted by ContentType but refused by busboy.
     const malformed = await send(url, {
-      headers: { "Content-Type": `${type}; charset` },
+      headers: { "Content-Type": `${type};` },
       body: data,
     });
     equal(malformed.status, 400);

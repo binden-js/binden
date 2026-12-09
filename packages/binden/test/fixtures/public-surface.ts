@@ -2878,6 +2878,14 @@ async function committed(
   return line;
 }
 
+/**
+ * The readers that do I/O (each replies over the connection of an exchange,
+ * see `errorReplyOf()`): one may stay pending for `ioMs` (e.g. on a loaded
+ * machine), while the call that it follows stays bounded by `pendingMs`,
+ * unless it does I/O itself (see `io`)
+ */
+const ioReaders = new Set<IReader>([replied, committed, lateReply]);
+
 /** The members of the cookies of a response (a `Set` of `Cookie`) */
 const cookieMembers: Record<string, IFixture> = {
   // Of a cookie that they have
@@ -5543,9 +5551,10 @@ async function probe(
           const since = given?.thrown.length ?? 0;
           const convertedSince = given?.conversions() ?? 0;
           const misusedSince = given?.misused?.() ?? 0;
+          const readMs = ioReaders.has(read) ? ioMs : ms;
           const readOutcome = await outcomeOf(
             () => read(receiver, result, values),
-            ms,
+            readMs,
           );
           if ((fixture.logs ?? []).includes(reader)) {
             const runs = (given?.misused?.() ?? 0) - misusedSince;
@@ -5575,7 +5584,7 @@ async function probe(
           found.push(...infallibly(fixture, reader, readOutcome));
           if (readOutcome.kind === "pending") {
             found.push(
-              `its reader ${reader} is still pending after ${String(ms)} ms`,
+              `its reader ${reader} is still pending after ${String(readMs)} ms`,
             );
           } else if (
             readOutcome.kind === "thrown" ||
@@ -6868,13 +6877,30 @@ async function run(entry: IEntry, fixture: IFixture): Promise<void> {
 /**
  * The measured costs of the heaviest entry points, in ms (a run of each, with
  * what it returns, installs and has as members, on the reference machine,
- * moderately loaded): the shards are balanced by them (see `shardsOf()`),
- * and any other entry point costs `lightCost`
+ * moderately loaded, and the waits of `lateReads()`, which the load does not
+ * change): the shards are balanced by them (see `shardsOf()`), and any other
+ * entry point costs `lightCost`
  */
 const costs: Readonly<Record<string, number>> = {
+  "binden:createSerializers()": 1630,
+  "@binden/logger:createSerializers()": 1320,
+  "binden:new Binden()": 900,
   "@binden/compression:Compression#run()": 580,
-  "binden:new Binden()": 340,
+  "binden:Binden#callback()": 530,
+  "binden:shutdown()": 460,
+  "@binden/compression:skipCompression()": 450,
+  "@binden/multipart:multipartInfo()": 450,
+  "binden:serializers.request()": 450,
+  "binden:serializers.response()": 450,
+  "@binden/logger:new Logger()": 440,
+  "@binden/logger:serializers.request()": 440,
+  "@binden/logger:serializers.response()": 440,
+  "binden:serializers.context()": 440,
+  "@binden/body:BodyParser#run()": 380,
+  "binden:BindenResponse#[binden.listen]()": 350,
+  "@binden/multipart:Multipart#run()": 340,
   "binden:BindenResponse#[binden.ownership]()": 320,
+  "binden:BindenResponse#[binden.negotiator]()": 320,
   "@binden/multipart:new Multipart()": 300,
   "binden:Context#sendFile()": 300,
   "binden:BindenResponse#sendFile()": 270,
@@ -6886,7 +6912,6 @@ const costs: Readonly<Record<string, number>> = {
   "@binden/body:new BodyParser()": 160,
   "binden:BindenResponse#writeHead()": 160,
   "binden:new Context()": 130,
-  "@binden/logger:createSerializers()": 130,
   "binden:Context#json()": 120,
   "binden:Context#redirect()": 120,
   "binden:BindenResponse#addTrailers()": 110,
@@ -6902,19 +6927,14 @@ const costs: Readonly<Record<string, number>> = {
   "binden:BindenResponse#[binden.pipe_failure]()": 70,
   "binden:BindenResponse#appendHeader()": 70,
   "binden:BindenResponse#writeEarlyHints()": 70,
-  "binden:BindenResponse#[binden.negotiator]()": 60,
-  "binden:createSerializers()": 60,
   "binden:BindenResponse#setHeaders()": 60,
   "binden:Binden#createSecureServer()": 60,
   "binden:BindenResponse#destroy()": 60,
-  "@binden/body:BodyParser#run()": 60,
-  "binden:BindenResponse#[binden.listen]()": 60,
   "binden:Context#send()": 50,
   "binden:BindenResponse#[binden.validate_head]()": 50,
   "binden:Stack#use()": 40,
   "binden:BindenResponse#setTimeout()": 40,
   "binden:BindenResponse#once()": 40,
-  "@binden/multipart:Multipart#run()": 40,
 };
 const lightCost = 10;
 for (const id of Object.keys(costs)) {

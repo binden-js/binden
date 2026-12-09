@@ -1269,7 +1269,7 @@ suite("BindenResponse", () => {
     };
     const whole = msg.toString();
     const size = msg.byteLength;
-    // Modified an hour ago: its `Last-Modified` is a strong validator
+    // An old Last-Modified date still cannot identify exact file bytes.
     const seconds = Math.floor(Date.now() / 1000) * 1000 - 3600 * 1000;
     await utimes(filePath, new Date(seconds), new Date(seconds));
     const lm = new Date(seconds).toUTCString();
@@ -1304,8 +1304,12 @@ suite("BindenResponse", () => {
     // Ranges apply to GET only
     deepStrictEqual(await send(range, { method: "POST" }), [200, null, whole]);
 
-    // If-Range: exactly the Last-Modified, or a strong ETag
-    deepStrictEqual(await send({ ...range, "If-Range": lm }), partial);
+    // A Last-Modified date cannot prove that the file's bytes are unchanged.
+    deepStrictEqual(await send({ ...range, "If-Range": lm }), [
+      200,
+      null,
+      whole,
+    ]);
     const later = new Date(seconds + 1000).toUTCString();
     deepStrictEqual(await send({ ...range, "If-Range": later }), [
       200,

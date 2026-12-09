@@ -119,6 +119,7 @@ suite("The cookies of an error reply of binden", () => {
     for (const [handler, options] of Object.entries(handlers)) {
       for (const [shape, make] of Object.entries(failing)) {
         const name = `${handler}, ${shape}`;
+        const ordinary = handler === "default";
         const captured = capture();
         const rejections: unknown[] = [];
         let kept: ReadonlySet<Cookie> = new Set();
@@ -163,7 +164,11 @@ suite("The cookies of an error reply of binden", () => {
             .map((reply) => reply.replaceAll(/\r\nDate: [^\r]*/gu, ""));
           deepStrictEqual(
             first,
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nSet-Cookie: c=1\r\nSet-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n",
+            `HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n${
+              ordinary
+                ? "Set-Cookie: c=1\r\nSet-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax\r\n"
+                : ""
+            }Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n`,
             name,
           );
           ok(second.startsWith("HTTP/1.1 200 OK\r\n"), `${name}: ${second}`);
@@ -181,10 +186,10 @@ suite("The cookies of an error reply of binden", () => {
           name,
         );
         // Dropped from its cookies
-        deepStrictEqual([...kept], [counted, valid], name);
+        deepStrictEqual([...kept], ordinary ? [counted, valid] : [], name);
         // By the reply of the application, of the `error_handler`, and of
         // binden
-        deepStrictEqual(conversions, handler === "default" ? 2 : 3, name);
+        deepStrictEqual(conversions, 2, name);
         const dropped = captured.records.filter(
           ({ msg }) =>
             msg === "A cookie has not been sent with the error reply",
@@ -197,10 +202,12 @@ suite("The cookies of an error reply of binden", () => {
             >;
             return [level, location, status, type, message];
           }),
-          [
-            [40, "send", 500, "Error", "Failed later"],
-            [40, "send", 500, ...errors[shape]],
-          ],
+          ordinary
+            ? [
+                [40, "send", 500, "Error", "Failed later"],
+                [40, "send", 500, ...errors[shape]],
+              ]
+            : [],
           name,
         );
         deepStrictEqual(

@@ -109,8 +109,8 @@ const installed = new WeakSet<object>();
 const skipped = new WeakSet<object>();
 
 /** The values of a header as a list (of a comma-separated list) */
-function listOf(value: number | string | string[] | undefined): string[] {
-  const values = Array.isArray(value) ? value : [`${value ?? ""}`];
+function listOf(value: number | string | string[]): string[] {
+  const values = Array.isArray(value) ? value : [String(value)];
   return values
     .flatMap((item) => item.split(","))
     .map((item) => item.trim().toLowerCase())
@@ -138,7 +138,23 @@ function isIdentity(value: number | string | string[]): boolean {
 
 /** Whether `Cache-Control` has the `no-transform` directive */
 function noTransform(value: number | string | string[] | undefined): boolean {
-  return listOf(value).includes("no-transform");
+  const input = Array.isArray(value) ? value.join(",") : String(value ?? "");
+  let quoted = false;
+  let start = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index];
+    if (quoted && char === "\\") {
+      index += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted && char === ",") {
+      if (input.slice(start, index).trim().toLowerCase() === "no-transform") {
+        return true;
+      }
+      start = index + 1;
+    }
+  }
+  return !quoted && input.slice(start).trim().toLowerCase() === "no-transform";
 }
 
 /**

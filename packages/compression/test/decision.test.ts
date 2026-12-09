@@ -248,13 +248,20 @@ suite("The decision at the header commit", () => {
   test("`Cache-Control: no-transform` is sent as it is", async () => {
     const url = await start((context) => {
       const value = context.request.headers["x-cache-control"] as string;
-      context.setHeader("Cache-Control", value.split("|"));
+      context.setHeader(
+        "Cache-Control",
+        value.includes("|") ? value.split("|") : value,
+      );
+      if (context.request.headers["x-identity"] === "lines") {
+        context.setHeader("Content-Encoding", ["identity", "identity"]);
+      }
       return context.text(body);
     });
     for (const value of [
       "no-transform",
       "public, No-Transform",
       "max-age=0|no-transform",
+      "no-transform, public",
     ]) {
       const response = await fetchGzip(url, {
         headers: { "x-cache-control": value },
@@ -263,9 +270,19 @@ suite("The decision at the header commit", () => {
       deepStrictEqual(response.raw.toString(), body);
     }
     const other = await fetchGzip(url, {
-      headers: { "x-cache-control": "no-store" },
+      headers: { "x-cache-control": "no-store", "x-identity": "lines" },
     });
     deepStrictEqual(other.headers["content-encoding"], "gzip");
+    for (const value of [
+      'private="one,no-transform,two"',
+      'extension="one\\",no-transform,two"',
+      'extension="unfinished,no-transform',
+    ]) {
+      const quoted = await fetchGzip(url, {
+        headers: { "x-cache-control": value },
+      });
+      deepStrictEqual(quoted.headers["content-encoding"], "gzip", value);
+    }
   });
 
   test("`skipCompression()` leaves one response uncompressed", async () => {

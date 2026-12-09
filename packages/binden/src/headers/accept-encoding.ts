@@ -89,6 +89,7 @@ export class AcceptEncoding implements IAcceptEncoding {
    * first one without the header, otherwise the one of the greatest weight,
    * given by the element of the coding (case-insensitive, `x-gzip` is `gzip`),
    * then `*`, or `false` when none is acceptable (RFC 9110, section 12.5.3).
+   * The first valid occurrence of a coding determines its weight.
    * Unknown codings of the header count too. `identity` is acceptable unless
    * excluded (`identity;q=0`, or `*;q=0` without `identity`), but the least
    * preferred when the header does not name it. An offer that is not a token

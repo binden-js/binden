@@ -596,6 +596,15 @@ suite("BindenResponse (bodies)", () => {
       ["text/plain;", "text/plain"],
       ['text/plain; a="b c"; d=e', 'text/plain; a="b c"; d=e'],
       ['text/plain ;\ta="\\"q\\""', 'text/plain; a="\\"q\\""'],
+      ["multipart/mixed; boundary=abc", "multipart/mixed; boundary=abc"],
+      [
+        'multipart/related; boundary=abc; type="application/json"',
+        'multipart/related; boundary=abc; type="application/json"',
+      ],
+      [
+        "multipart/form-data; boundary=abc",
+        "multipart/form-data; boundary=abc",
+      ],
     ]) {
       deepStrictEqual(response.type(valid).getHeader("Content-Type"), expected);
     }
@@ -605,6 +614,7 @@ suite("BindenResponse (bodies)", () => {
       "text/plain; =x",
       'text/plain; a="unterminated',
       "text/plain; a=b;c",
+      "text/plain; a=b; A=c",
       "text/plain; a=(b)",
       "text/plain, text/html",
       42,

@@ -38,7 +38,7 @@ import {
   readRelease,
   readTarball,
 } from "./tarballs.mjs";
-import { npm as execNpm, npmTar } from "./npm.mjs";
+import { npm as execNpm, npmSemver, npmTar } from "./npm.mjs";
 import { join, resolve } from "node:path";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -179,6 +179,18 @@ function check() {
 }
 
 function verify(version) {
+  if (process.env.RELEASE_DIR && process.env.RELEASE_CHANNEL) {
+    const plan = readJSON(join(process.env.RELEASE_DIR, "release-plan.json"));
+    if (
+      plan.version !== version ||
+      plan.channel !== process.env.RELEASE_CHANNEL ||
+      plan.sha !== git(["rev-parse", "HEAD"])
+    ) {
+      throw new Error(
+        "Semantic-release result differs from the package job plan",
+      );
+    }
+  }
   const existing = workspaces()
     .map(({ manifest }) => manifest.name)
     .filter((name) => published(name, version) !== null);
@@ -411,11 +423,41 @@ function releaseArchives(dir, packages, version, head) {
   return ordered;
 }
 
+function distTag(name, channel) {
+  try {
+    const stdout = npm(["view", name, "dist-tags", "--json"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // npm returns an empty string for a package with no dist-tags.
+    if (stdout.trim() === "") {
+      return null;
+    }
+    const tags = JSON.parse(stdout);
+    if (tags === null || typeof tags !== "object" || Array.isArray(tags)) {
+      throw new Error(`Invalid dist-tags for ${name}`);
+    }
+    return Object.hasOwn(tags, channel) ? validVersion(tags[channel]) : null;
+  } catch (error) {
+    if (errorCode(error.stdout) === "E404") {
+      return null;
+    }
+    throw error;
+  }
+}
+
 function publish(dir, { skipExisting, dryRun }) {
   // Before anything is done: the archives are read with the tar of the npm that runs
   npmTar();
   const { packages, version } = check();
   const head = git(["rev-parse", "HEAD"]);
+  const channel = process.env.RELEASE_CHANNEL ?? "latest";
+  if (
+    (channel !== "latest" && channel !== "next") ||
+    (channel === "next") !== /-rc\.[1-9]\d*$/u.test(version) ||
+    (channel === "latest" && version.includes("-"))
+  ) {
+    throw new Error(`Invalid release channel ${channel} for ${version}`);
+  }
   if (skipExisting) {
     // The tag of a release is pushed before its packages are published: the rest is
     // published from the commit of the tag, not from a later one
@@ -438,6 +480,18 @@ function publish(dir, { skipExisting, dryRun }) {
   const conflicts = [];
   for (const { name, sha, integrity: sum } of archives) {
     const state = existing.get(name);
+    if (process.env.RELEASE_CHANNEL) {
+      const current = distTag(name, channel);
+      if (current !== null && npmSemver().gt(current, version)) {
+        conflicts.push(
+          `${name}'s ${channel} tag (${current}) is newer than ${version}`,
+        );
+      } else if (skipExisting && state && current !== version) {
+        conflicts.push(
+          `${name}@${version} exists but is missing its ${channel} tag`,
+        );
+      }
+    }
     if (typeof state === "undefined") {
       log(`${name}@${version} is not published yet`);
     } else if (state.gitHead !== sha || state.integrity !== sum) {
@@ -457,9 +511,12 @@ function publish(dir, { skipExisting, dryRun }) {
       log(`skip ${name}@${version}: already published from the same archive`);
     } else {
       log(`publish ${name}@${version}${dryRun ? " (dry run)" : ""}`);
-      npm(["publish", path, ...(dryRun ? ["--dry-run"] : [])], {
-        stdio: ["ignore", process.stderr, "inherit"],
-      });
+      npm(
+        ["publish", path, "--tag", channel, ...(dryRun ? ["--dry-run"] : [])],
+        {
+          stdio: ["ignore", process.stderr, "inherit"],
+        },
+      );
     }
   }
 }

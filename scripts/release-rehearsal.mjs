@@ -10,12 +10,11 @@
 // `npm publish --dry-run` of every archive). When no release is due, the current
 // version is packed.
 //
-//   node scripts/release-rehearsal.mjs [<dir>]
+//   node scripts/release-rehearsal.mjs [<dir>] [latest|next]
 //
 // <dir> (missing or empty) keeps the archives and their manifest, for the checks that
 // run on them (`scripts/pack-check.mjs --tarballs <dir>`, `scripts/consumer-check.mjs
 // --tarballs <dir>`) and for the artifact of the `package` job.
-import { execFileSync, spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import {
   mkdtempSync,
@@ -24,11 +23,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import semanticRelease from "semantic-release";
 import { tmpdir } from "node:os";
 
 const root = join(import.meta.dirname, "..");
-const [destination] = process.argv.slice(2);
+const [destination, channel = "latest"] = process.argv.slice(2);
+if (channel !== "latest" && channel !== "next") {
+  throw new Error(`Unknown release channel: ${channel}`);
+}
+const branch = channel === "next" ? "next" : "main";
 const dir = mkdtempSync(join(tmpdir(), "binden-rehearsal-"));
 const mirror = join(dir, "mirror.git");
 const work = join(dir, "work");
@@ -59,19 +63,34 @@ function node(args, cwd = work) {
   execFileSync(process.execPath, args, {
     cwd,
     stdio: ["ignore", process.stderr, "inherit"],
+    env: { ...process.env, RELEASE_CHANNEL: channel },
   });
 }
 
 try {
   const head = git(["rev-parse", "HEAD"], root);
   git(["clone", "--quiet", "--bare", root, mirror], dir);
+  // A CI checkout may have only a detached HEAD or one checked-out branch.
+  for (const releaseBranch of ["main", "next"]) {
+    const source = `refs/remotes/origin/${releaseBranch}`;
+    if (git(["for-each-ref", "--format=%(refname)", source], root) === source) {
+      git(
+        ["fetch", "--quiet", root, `+${source}:refs/heads/${releaseBranch}`],
+        mirror,
+      );
+    }
+  }
+  git(["fetch", "--quiet", root, "+refs/notes/*:refs/notes/*"], mirror);
   git(["clone", "--quiet", mirror, work], dir);
-  git(["checkout", "--quiet", "-B", "rehearsal", head]);
-  git(["push", "--quiet", "origin", "rehearsal"]);
+  git(["checkout", "--quiet", "-B", branch, head]);
+  git(["push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`]);
+  const repositoryUrl = JSON.parse(
+    readFileSync(join(work, "package.json"), "utf8"),
+  ).repository.url.replace(/^git\+/u, "");
+  git(["config", "--local", `url.${mirror}.insteadOf`, repositoryUrl]);
 
   const configFile = join(work, ".releaserc.json");
   const config = JSON.parse(readFileSync(configFile, "utf8"));
-  config.branches = ["rehearsal"];
   config.plugins = config.plugins.filter((plugin) =>
     plugins.has(Array.isArray(plugin) ? plugin[0] : plugin),
   );
@@ -83,33 +102,33 @@ try {
   );
 
   // Not the CI of the repository, without its tokens
-  const hidden = new Set(["CI", "GITHUB_ACTIONS", "GITHUB_TOKEN", "GH_TOKEN"]);
+  const hidden = new Set([
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "NPM_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+  ]);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !hidden.has(name)),
   );
-  const { status, stdout, stderr } = spawnSync(
-    process.execPath,
-    [
-      join(root, "node_modules/semantic-release/bin/semantic-release.js"),
-      "--dry-run",
-      "--no-ci",
-      "--repository-url",
-      pathToFileURL(mirror).href,
-    ],
-    { cwd: work, encoding: "utf8", env },
+  const result = await semanticRelease(
+    { dryRun: true, ci: false, repositoryUrl },
+    { cwd: work, env },
   );
-  process.stderr.write(stdout);
-  if (status !== 0) {
-    process.stderr.write(stderr);
-    throw new Error(`semantic-release failed (${status})`);
-  }
 
   // `pack` packs committed files only
   git(["checkout", "--quiet", "--", ".releaserc.json"]);
 
-  const version = /The next release version is (?<version>\S+)/u.exec(stdout)
-    ?.groups?.version;
+  const release = result?.nextRelease;
+  const version = release?.version;
   if (typeof version === "undefined") {
+    if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+      throw new Error("No release is due for this branch");
+    }
     const { workspaces } = JSON.parse(
       readFileSync(join(work, "package.json"), "utf8"),
     );
@@ -129,6 +148,11 @@ try {
     git(["checkout", "--quiet", "--detach", head], publisher);
     node(["scripts/release.mjs", "version", version], publisher);
     node(["scripts/release.mjs", "publish", archives, "--dry-run"], publisher);
+    // The original run's plan is used after semantic-release has tagged HEAD.
+    writeFileSync(
+      join(archives, "release-plan.json"),
+      `${JSON.stringify({ version, sha: head, channel, notes: release.notes }, null, 2)}\n`,
+    );
     log(`the next release is ${version}`);
   }
   log(`archives: ${archives}`);

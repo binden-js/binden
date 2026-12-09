@@ -33,6 +33,9 @@ suite("Content negotiation", () => {
       // The greatest weight, then the order of the offers
       ["gzip", "gzip"],
       ["x-gzip", "gzip"],
+      ["gzip;q=0, gzip;q=1, identity;q=0", false],
+      ["x-gzip;q=0, gzip;q=1, identity;q=0", false],
+      ["gzip;q=1, x-gzip;q=0, identity;q=0", "gzip"],
       ["GZIP;Q=0.5", "gzip"],
       ["gzip, deflate, br, zstd", "br"],
       ["deflate;q=0.9, gzip;q=0.8", "deflate"],

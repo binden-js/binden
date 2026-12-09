@@ -54,8 +54,10 @@ one throws before anything is decided or changed:
   being converted (e.g. "Unknown encoding: (an object)"), but for a response whose chunks Node.js
   ignores. These are one without a body (to `HEAD`, or with a 1xx, 204 or 304 status), one that is
   destroyed, and one that the application has ended (compressed, replaced with `406`, or as it
-  is); their status is then neither converted nor stored, as without a compression. A replaced
-  response that the application has not ended still checks it, as one that has not ended;
+  is). The status of a destroyed or an ended one is then neither converted nor stored, while one
+  without a body commits its head, which converts and stores its status (a status that Node.js
+  refuses throws its error), as without a compression. A replaced response that the application
+  has not ended still checks it, as one that has not ended;
 - a string in `hex`, `base64` or `base64url` (the name in any case) is written as the bytes that
   `Buffer.from()` decodes from it: Node.js only estimates its length, which may be more than it
   writes (e.g. for invalid digits). The decision (the `threshold`) and the framing of the body
@@ -204,9 +206,10 @@ is added to every response with a body:
   it replaces, as an error reply of binden (its type, framing with `Trailer`, validators,
   digests, …), nor `Accept-Ranges`. What the application writes afterwards is discarded (the
   callbacks of its writes still run, as for written chunks, the callback of its `end()` as the one
-  of the end of the replacement, and a refused chunk or encoding still throws, and binden is told
-  of each discarded write and `end()`, so that a send whose bytes are gone inside that write (e.g.
-  detached by the `filter`) is not cut for them, as they are no part of the `406`);
+  of the end of the replacement, a refused chunk still throws, and an unknown encoding until the
+  application has ended it, and binden is told of each discarded write and `end()`, so that a send
+  whose bytes are gone inside that write (e.g. detached by the `filter`) is not cut for them, as
+  they are no part of the `406`);
 - an encoded response (e.g. a precompressed file, with the `Content-Encoding` that the application
   has set) has no other version: it is sent as it is when the request accepts its coding (any
   coding without `Accept-Encoding`, none with an empty one), and replaced with `406` otherwise.

@@ -296,6 +296,25 @@ suite("The observers of the framework on a response", () => {
     },
   );
 
+  test("delivers an error to listeners attached by its monitor before service observers", () => {
+    const response = detached();
+    const seen: string[] = [];
+    response.on(errorMonitor, () => {
+      seen.push("monitor");
+      response.once("error", () => seen.push("listener"));
+    });
+    response[kListen]("error", () => seen.push("observer"));
+    ok(response.emit("error", new Error("first")));
+    ok(response.emit("error", new Error("second")));
+    deepStrictEqual(seen, [
+      "monitor",
+      "listener",
+      "observer",
+      "monitor",
+      "listener",
+    ]);
+  });
+
   for (const removed of ["close", "every event"]) {
     test(`the application removes the listeners of ${removed}: the cleanups, the access log and the shutdown still run`, async () => {
       const cleaned = Promise.withResolvers<unknown>();

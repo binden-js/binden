@@ -4,6 +4,19 @@ import { suite, test } from "node:test";
 import { Accept } from "../../index.js";
 
 suite("Accept", () => {
+  test("parameters cannot outrank a more precise media range", () => {
+    const parameters = Array.from({ length: 1001 }, (_, i) => `;p${i}=v`).join(
+      "",
+    );
+    deepStrictEqual(
+      Accept.negotiate(
+        [`text/plain${parameters}`],
+        `text/*${parameters}, text/plain;q=0`,
+      ),
+      false,
+    );
+  });
+
   test("constructor", () => {
     const accept = new Accept({
       type: "text/html",

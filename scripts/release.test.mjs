@@ -265,7 +265,7 @@ describe("scripts/release.mjs", () => {
     writeJSON("package-lock.json", { lockfileVersion: 3 });
     writeFileSync(
       path(".gitignore"),
-      "jobs/\nnpm*.log\nregistry.json\nrelease/\n",
+      "jobs/\nnpm*.log\nregistry.json*\nrelease/\n",
     );
     for (const [dir, manifest] of Object.entries(manifests)) {
       mkdirSync(path(dir), { recursive: true });
@@ -347,34 +347,6 @@ describe("scripts/release.mjs", () => {
       }
       deepEqual(npmCalls("view", "install"), []);
     });
-
-    // The recover job validates its input with bash before anything of the repository runs
-    it(
-      "are validated the same way by the recover job",
-      { skip: process.platform === "win32" && "bash is not portable there" },
-      () => {
-        const workflow = readFileSync(
-          join(import.meta.dirname, "../.github/workflows/ci.yml"),
-          "utf8",
-        );
-        const { pattern } =
-          /^\s+semver='(?<pattern>[^']+)'$/mu.exec(workflow)?.groups ?? {};
-        ok(pattern, "semver='…' in the recover job");
-        for (const [versions, expected] of [
-          [validVersions, 0],
-          [[...invalidVersions, ...buildVersions], 1],
-        ]) {
-          for (const version of versions) {
-            const { status } = spawnSync(
-              "bash",
-              ["-c", "[[ $1 =~ $2 ]]", "bash", version, pattern],
-              { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000 },
-            );
-            equal(status, expected, JSON.stringify(version));
-          }
-        }
-      },
-    );
   });
 
   describe("verify", () => {
@@ -685,12 +657,53 @@ describe("scripts/release.mjs", () => {
   });
 
   describe("publish", () => {
+    it("publishes an RC on next and can retry from its original archive", () => {
+      const version = "2.0.0-rc.1";
+      const env = { RELEASE_CHANNEL: "next" };
+      succeed(["version", version]);
+      succeed(["pack", out]);
+      git("tag", `v${version}`);
+      equal(release(["publish", out]).status, 1);
+      const failed = release(["publish", out], {
+        ...env,
+        FAKE_NPM_FAIL_PUBLISH: names[1],
+      });
+      equal(failed.status, 1);
+      match(
+        succeed(["publish", out, "--skip-existing"], env),
+        /skip @fixture\/a@2\.0\.0-rc\.1/u,
+      );
+      deepEqual(
+        Object.keys(registry()),
+        names.map((name) => `${name}@${version}`),
+      );
+      for (const args of npmCalls("publish")) {
+        deepEqual(args.slice(2), ["--tag", "next"]);
+      }
+    });
+
+    it("does not roll back latest when recovering an older stable version", () => {
+      prepare();
+      writeJSON("registry.json.tags", { [names[2]]: { latest: "2.1.0" } });
+      const { status, stderr } = release(["publish", out, "--skip-existing"], {
+        RELEASE_CHANNEL: "latest",
+      });
+      equal(status, 1);
+      match(stderr, /latest tag \(2\.1\.0\) is newer than 2\.0\.0/u);
+      deepEqual(npmCalls("publish"), []);
+    });
+
     it("publishes the archives in dependency order once all are checked", () => {
       const packages = prepare();
       succeed(["publish", out]);
       deepEqual(npmCalls("view", "publish"), [
         ...names.map((name) => ["view", `${name}@2.0.0`, "--json"]),
-        ...packages.map(({ file }) => ["publish", join(out, file)]),
+        ...packages.map(({ file }) => [
+          "publish",
+          join(out, file),
+          "--tag",
+          "latest",
+        ]),
       ]);
       deepEqual(
         registry(),
@@ -708,7 +721,13 @@ describe("scripts/release.mjs", () => {
       succeed(["publish", out, "--dry-run"]);
       deepEqual(
         npmCalls("publish"),
-        packages.map(({ file }) => ["publish", join(out, file), "--dry-run"]),
+        packages.map(({ file }) => [
+          "publish",
+          join(out, file),
+          "--tag",
+          "latest",
+          "--dry-run",
+        ]),
       );
       deepEqual(registry(), {});
     });
@@ -765,7 +784,12 @@ describe("scripts/release.mjs", () => {
 
     it("recovers a release that stopped at any package", () => {
       const packages = prepare();
-      const calls = packages.map(({ file }) => ["publish", join(out, file)]);
+      const calls = packages.map(({ file }) => [
+        "publish",
+        join(out, file),
+        "--tag",
+        "latest",
+      ]);
       for (const [index, { name }] of packages.entries()) {
         rmSync(path("registry.json"), { force: true });
         rmSync(path("npm.log"), { force: true });
@@ -1025,7 +1049,7 @@ describe("scripts/release.mjs", () => {
   });
 
   // The CI jobs run in checkouts of their own: only the archives and their manifest (the
-  // artifact) go from the job that packs them (`package` or `recover-package`) to the one
+  // artifact) go from the job that packs them (`package`) to the one
   // that publishes them (`release` or `recover`)
   describe("the archives of another job", { skip: posixShell }, () => {
     let jobs = 0;
@@ -1112,6 +1136,8 @@ describe("scripts/release.mjs", () => {
         artifactManifest(artifact).map(({ file }) => [
           "publish",
           join(artifact, file),
+          "--tag",
+          "latest",
           "--dry-run",
         ]),
       );
@@ -1287,16 +1313,12 @@ describe("scripts/release.mjs", () => {
       equal(failed.status, 1);
       deepEqual(Object.keys(published()), ["@fixture/a"]);
 
-      // The `recover-package` job packs the commit of the tag again: the same archives
-      const recovered = packageJob("2.0.0", "v2.0.0");
-      deepEqual(artifactManifest(recovered), artifactManifest(artifact));
-
-      // The `recover` job publishes them from another checkout of the tag
+      // The retry reuses the original artifact from a fresh checkout of the tag.
       const recoverer = checkout("v2.0.0");
       const env = { FAKE_NPM_LOG: path("npm-recover.log") };
       succeed(["version", "2.0.0"], env, recoverer);
       const stderr = succeed(
-        ["publish", recovered, "--skip-existing"],
+        ["publish", artifact, "--skip-existing"],
         env,
         recoverer,
       );

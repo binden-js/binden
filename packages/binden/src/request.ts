@@ -695,11 +695,17 @@ export class BindenRequest extends IncomingMessage {
    * first one while a proxy may have used another one.
    */
   #origin(target: string | null): string | null {
-    const authority = target ?? this.#resolve().host ?? this.headers.host;
     const { allowed_hosts } = this.options;
-    if ((this.headersDistinct.host ?? []).length > 1) {
+    const hosts = this.headersDistinct.host ?? [];
+    if (
+      hosts.length > 1 ||
+      (this.httpVersion === "1.1" &&
+        (hosts.length !== 1 || !isAuthority(hosts[0])))
+    ) {
       throw new BindenError(400);
-    } else if (typeof authority === "undefined") {
+    }
+    const authority = target ?? this.#resolve().host ?? this.headers.host;
+    if (typeof authority === "undefined") {
       if (allowed_hosts !== null) {
         throw new BindenError(400);
       }

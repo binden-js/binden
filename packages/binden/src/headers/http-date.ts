@@ -48,9 +48,28 @@ export function parseHttpDate(input: string, now = Date.now()): Date | null {
   let fullYear = Number(year);
   if (year.length === 2) {
     // A two-digit year more than 50 years in the future is in the past
-    const current = new Date(now).getUTCFullYear();
-    fullYear += current - (current % 100);
-    if (fullYear > current + 50) {
+    const limit = new Date(now);
+    const limitYear = limit.getUTCFullYear() + 50;
+    fullYear += limitYear - (limitYear % 100);
+    // Compare the fields before constructing the date, so rollover cannot
+    // make a malformed timestamp valid or move it across the boundary.
+    const candidate = [
+      fullYear,
+      index,
+      ...[date, hour, minute, second].map(Number),
+    ];
+    const cutoff = [
+      limitYear,
+      limit.getUTCMonth(),
+      limit.getUTCDate(),
+      limit.getUTCHours(),
+      limit.getUTCMinutes(),
+      limit.getUTCSeconds(),
+    ];
+    const difference = candidate
+      .map((value, i) => value - cutoff[i])
+      .find((value) => value !== 0);
+    if (typeof difference === "number" && difference > 0) {
       fullYear -= 100;
     }
   }
