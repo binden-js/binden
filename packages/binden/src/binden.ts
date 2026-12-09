@@ -12,7 +12,6 @@ import {
   ct_text,
   validateResponseOptions,
 } from "./response.js";
-import { type ILayer, Stack, layersOf, markRoot } from "./stack.js";
 import {
   type ILocation,
   type ILogLevel,
@@ -25,12 +24,14 @@ import {
   snapshot,
 } from "./logger.js";
 import {
+  type IDecodedPath,
   type IMatchOptions,
   type IRoutingOptions,
   matchPrefix,
   matchRoute,
   split,
 } from "./route.js";
+import { type ILayer, Stack, layersOf, markRoot } from "./stack.js";
 import { type IMiddleware, Middleware } from "./middleware.js";
 import {
   bodyHeaders,
@@ -760,8 +761,9 @@ export class Binden<
 
     // Split once for every layer of the stack
     const parts = split(path);
+    const decoded: IDecodedPath | null = path.includes("%") ? [] : null;
     for (const layer of layersOf(stack)) {
-      const level = this.#match(layer, path, parts);
+      const level = this.#match(layer, path, parts, decoded);
       if (
         level !== null &&
         (await this.#layer(layer, level, run, exchange, chain, allow))
@@ -825,7 +827,12 @@ export class Binden<
    * The level that a layer of the stack enters for a path (its parameters,
    * and the prefix and the rest of the path of a mount), or `null`
    */
-  #match(layer: ILayer, path: string, parts: readonly string[]): ILevel | null {
+  #match(
+    layer: ILayer,
+    path: string,
+    parts: readonly string[],
+    decoded: IDecodedPath | null,
+  ): ILevel | null {
     const none = {
       params: {},
       prefix: "",
@@ -840,13 +847,13 @@ export class Binden<
         ? { ...none, route: match === null ? "" : String(match) }
         : null;
     } else if (layer.kind === "route") {
-      const params = matchRoute(layer.pattern, parts, this.#routing);
+      const params = matchRoute(layer.pattern, parts, this.#routing, decoded);
       return params === null
         ? null
         : { ...none, params, route: layer.pattern.source };
     }
     const { pattern } = layer;
-    const match = matchPrefix(pattern, parts, this.#routing);
+    const match = matchPrefix(pattern, parts, this.#routing, decoded);
     return match === null
       ? null
       : { ...match, template: pattern.source, route: "" };

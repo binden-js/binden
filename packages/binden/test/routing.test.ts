@@ -368,6 +368,35 @@ suite("Routing", () => {
       deepStrictEqual(many, few);
     });
 
+    test("only percent-encoded segments are decoded, once per position at each stack level", async (t) => {
+      const app = new Binden();
+      for (let index = 0; index < 500; index += 1) {
+        app.route(`/static/${index}`, (context) => context.text(String(index)));
+      }
+      const decoded = t.mock.method(globalThis, "decodeURIComponent");
+      try {
+        await withApp(app, async ({ port }) => {
+          for (const [path, inspected, calls, status] of [
+            ["/static/499", "499", 0, 200],
+            ["/static/%34%39%39", "%34%39%39", 1, 200],
+            ["/static/%FF", "%FF", 1, 404],
+          ] as const) {
+            decoded.mock.resetCalls();
+            deepStrictEqual((await get(port, path))[0], status);
+            deepStrictEqual(
+              decoded.mock.calls.filter(
+                ({ arguments: args }) => args[0] === inspected,
+              ).length,
+              calls,
+              path,
+            );
+          }
+        });
+      } finally {
+        decoded.mock.restore();
+      }
+    });
+
     test("`use()` keeps an exact path", async () => {
       const app = new Binden({
         routing: { case_sensitive: false, strict: false },

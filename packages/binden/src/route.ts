@@ -147,13 +147,32 @@ export function compile(pattern: unknown, kind: "mount" | "route"): IPattern {
   };
 }
 
+/** Cached decoding of the path segments at a stack level, indexed by position. */
+export type IDecodedPath = (string | null | undefined)[];
+
 /** A segment of a path, decoded once (`null` when it is not valid) */
-function decode(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
+function decode(
+  segment: string,
+  index: number,
+  cache: IDecodedPath | null,
+): string | null {
+  if (!segment.includes("%")) {
+    return segment;
   }
+  const cached = cache?.[index];
+  if (typeof cached !== "undefined") {
+    return cached;
+  }
+  let decoded: string | null = null;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Keep the invalid result too, for the next pattern.
+  }
+  if (cache !== null) {
+    cache[index] = decoded;
+  }
+  return decoded;
 }
 
 /**
@@ -161,8 +180,7 @@ function decode(segment: string): string | null {
  * when it has an encoded `/` (or `\`), which would change the segments of the
  * path, unless `encoded_slashes` allows them
  */
-function value(segment: string, encoded_slashes: boolean): string {
-  const decoded = decode(segment);
+function value(decoded: string | null, encoded_slashes: boolean): string {
   if (decoded === null || (!encoded_slashes && /[/\\]/u.test(decoded))) {
     throw new BindenError(400);
   }
@@ -174,11 +192,13 @@ function same(
   segment: string,
   literal: string,
   case_sensitive: boolean,
+  index: number,
+  cache: IDecodedPath | null,
 ): boolean {
   if (segment === literal) {
     return true;
   }
-  const decoded = decode(segment);
+  const decoded = decode(segment, index, cache);
   return (
     decoded !== null &&
     (case_sensitive
@@ -197,11 +217,13 @@ function leading(
   path: readonly string[],
   case_sensitive: boolean,
   encoded_slashes: boolean,
+  decoded: IDecodedPath | null,
 ): IParams | null {
-  for (const [index, segment] of segments.entries()) {
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
     const part = path[index];
     if ("literal" in segment) {
-      if (!same(part, segment.literal, case_sensitive)) {
+      if (!same(part, segment.literal, case_sensitive, index, decoded)) {
         return null;
       }
     } else if (part === "") {
@@ -209,9 +231,13 @@ function leading(
     }
   }
   const params: [string, string][] = [];
-  for (const [index, segment] of segments.entries()) {
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
     if ("param" in segment) {
-      params.push([segment.param, value(path[index], encoded_slashes)]);
+      params.push([
+        segment.param,
+        value(decode(path[index], index, decoded), encoded_slashes),
+      ]);
     }
   }
   // Defined, not assigned: a parameter may be named `__proto__`
@@ -246,6 +272,7 @@ export function matchRoute(
     strict = true,
     encoded_slashes = false,
   }: IMatchOptions,
+  decoded: IDecodedPath | null = null,
 ): IParams | null {
   const parts = typeof path === "string" ? split(path) : path;
   // One trailing `/` of the path, or of the pattern, may be missing
@@ -261,12 +288,20 @@ export function matchRoute(
   ) {
     return null;
   }
-  const params = leading(segments, parts, case_sensitive, encoded_slashes);
+  const params = leading(
+    segments,
+    parts,
+    case_sensitive,
+    encoded_slashes,
+    decoded,
+  );
   if (params && pattern.wildcard !== null) {
     // The rest of the path, each segment decoded once
     const rest = parts
       .slice(segments.length, count)
-      .map((part) => value(part, encoded_slashes))
+      .map((part, index) =>
+        value(decode(part, segments.length + index, decoded), encoded_slashes),
+      )
       .join("/");
     return { ...params, ...Object.fromEntries([[pattern.wildcard, rest]]) };
   }
@@ -282,6 +317,7 @@ export function matchPrefix(
   pattern: IPattern,
   path: readonly string[] | string,
   { case_sensitive = true, encoded_slashes = false }: IMatchOptions,
+  decoded: IDecodedPath | null = null,
 ): IPrefixMatch | null {
   const parts = typeof path === "string" ? split(path) : path;
   const { length } = pattern.segments;
@@ -293,6 +329,7 @@ export function matchPrefix(
     parts,
     case_sensitive,
     encoded_slashes,
+    decoded,
   );
   if (!params) {
     return null;
