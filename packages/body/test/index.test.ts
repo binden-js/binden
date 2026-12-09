@@ -569,4 +569,19 @@ suite("BodyParser", () => {
       500,
     );
   });
+
+  test("the parser resumes a paused identity request and accepts its UTF-8 string chunks", async () => {
+    const prepare = (context: Context): void => {
+      context.request.pause().setEncoding("utf8");
+    };
+    const result = await post(
+      [prepare, new BodyParser({ limit: 4, encoded_limit: 4 })],
+      chunked(Buffer.from("é"), Buffer.from("é")),
+      { "Content-Type": ct_text, "Content-Encoding": "identity" },
+    );
+    deepStrictEqual(
+      [result.status, result.body],
+      [200, { type: "text", value: "éé" }],
+    );
+  });
 });
