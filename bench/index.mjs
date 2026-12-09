@@ -84,7 +84,7 @@ if (scenarios.length === 0) {
   throw new Error("The selected scenarios require two monorepo builds");
 }
 
-function send(agent, port, { method = "GET", path, headers, body }) {
+function send(agent, port, { method = "GET", path, headers, body }, onSent) {
   return new Promise((resolveStatus) => {
     const req = request(
       { agent, port, host: "127.0.0.1", method, path, headers },
@@ -96,6 +96,9 @@ function send(agent, port, { method = "GET", path, headers, body }) {
       },
     );
     req.on("error", () => resolveStatus("error"));
+    if (onSent) {
+      req.once("finish", onSent);
+    }
     req.setTimeout(5000, () => {
       resolveStatus("timeout");
       req.destroy();
@@ -117,14 +120,17 @@ async function load(agent, port, scenario, seconds) {
   const start = performance.now();
   const deadline = start + seconds * 1000;
   const sample = async (planned) => {
-    const sent = performance.now();
-    if (planned !== null) {
-      const jitter = Math.max(0, sent - planned);
-      scheduling.push(jitter);
-      late += Number(jitter > 5);
-    }
-    const status = await send(agent, port, scenario);
-    latencies.push(performance.now() - (planned ?? sent));
+    const started = performance.now();
+    const onSent =
+      planned === null
+        ? null
+        : () => {
+            const jitter = Math.max(0, performance.now() - planned);
+            scheduling.push(jitter);
+            late += Number(jitter > 5);
+          };
+    const status = await send(agent, port, scenario, onSent);
+    latencies.push(performance.now() - (planned ?? started));
     timeouts += Number(status === "timeout");
     errors += Number(status !== 200 && status !== "timeout");
   };
@@ -224,6 +230,8 @@ async function measure(build, scenario) {
         result.completed > 0 ? consumed / result.completed : null,
       valid_latency:
         rate > 0 &&
+        result.errors === 0 &&
+        result.timeouts === 0 &&
         result.scheduling_max_ms <= 20 &&
         result.scheduling_p99_ms <= 2 &&
         result.p99_ms > 0,
