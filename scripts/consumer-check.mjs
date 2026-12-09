@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { examples, runExample } from "./examples.mjs";
-import { readRelease, readTarball } from "./tarballs.mjs";
+import { inspectTarball, readRelease } from "./tarballs.mjs";
 import { execFileSync } from "node:child_process";
 import { npm } from "./npm.mjs";
 import { tmpdir } from "node:os";
@@ -214,12 +214,16 @@ function copyRunnable() {
   return target;
 }
 
-/** Checks that every archive declares the packages that its `dist/` imports */
-function checkImports(tarballs) {
-  const errors = tarballs.flatMap((path) => {
-    const files = readTarball(readFileSync(path));
-    const manifest = JSON.parse(files.get("package.json"));
-    return undeclaredImports(manifest, files);
+/** Checks declared imports and selects a private module for each standalone test. */
+function inspectPackages(tarballs) {
+  const errors = [];
+  const packages = tarballs.map((path) => {
+    const { manifest, files, contents } = inspectTarball(readFileSync(path));
+    errors.push(...undeclaredImports(manifest, contents));
+    const modules = files.filter((file) => /^dist\/.+\.js$/u.test(file));
+    const deep =
+      modules.find((file) => file.startsWith("dist/src/")) ?? modules[0];
+    return { name: manifest.name, path, deep };
   });
   if (errors.length > 0) {
     throw new Error(`Undeclared imports:\n  ${errors.join("\n  ")}`);
@@ -227,6 +231,7 @@ function checkImports(tarballs) {
   process.stderr.write(
     `[consumer] the imports of ${tarballs.length} archives are declared\n`,
   );
+  return packages;
 }
 
 function run(command, args, cwd = dir) {
@@ -271,17 +276,7 @@ function pack() {
  * `@types/node` of `dir`), then the package is imported: its root, and its
  * `package.json` (as JSON), while a module of `dist/` is not exported.
  */
-function checkStandalone(tarballs) {
-  const packages = tarballs.map((path) => {
-    const files = readTarball(readFileSync(path));
-    const modules = [...files.keys()]
-      .filter((file) => /^dist\/.+\.js$/u.test(file))
-      .sort();
-    // A module of the package that its `exports` do not export (deep imports are closed)
-    const deep =
-      modules.find((file) => file.startsWith("dist/src/")) ?? modules[0];
-    return { name: JSON.parse(files.get("package.json")).name, path, deep };
-  });
+function checkStandalone(packages) {
   for (const { name, path, deep } of packages) {
     const project = mkdtempSync(join(tmpdir(), "binden-standalone-"));
     try {
@@ -369,7 +364,7 @@ await import(deep).then(
 
 try {
   const tarballs = pack();
-  checkImports(tarballs);
+  const packages = inspectPackages(tarballs);
 
   writeFileSync(
     join(dir, "package.json"),
@@ -474,7 +469,7 @@ try {
           });
         }
       }
-      checkStandalone(tarballs);
+      checkStandalone(packages);
     }
   }
   process.stderr.write("[consumer] OK\n");

@@ -563,15 +563,21 @@ describe("scripts/tarballs.mjs", () => {
     });
   });
 
-  it("inspects the package.json and the sorted files of an archive", () => {
+  it("inspects the package.json, sorted files and original bytes of an archive", () => {
+    const packageJSON = '{ "name": "a", "gitHead": "0" }\n';
     const data = npmTarball({
-      "package.json": '{"name":"a","gitHead":"0"}',
+      "package.json": packageJSON,
       "b.js": "",
-      "a.js": "",
+      "a.js": "export {};\n",
     });
     deepEqual(inspectTarball(data), {
       manifest: { name: "a", gitHead: "0" },
       files: ["a.js", "b.js", "package.json"],
+      contents: new Map([
+        ["package.json", Buffer.from(packageJSON)],
+        ["b.js", Buffer.alloc(0)],
+        ["a.js", Buffer.from("export {};\n")],
+      ]),
     });
     throws(
       () => inspectTarball(npmTarball({ "index.js": "" })),

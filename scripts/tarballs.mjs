@@ -326,14 +326,18 @@ export function readTarball(data) {
   );
 }
 
-/** The `package.json` and the sorted file list of a gzipped npm tarball */
+/** A gzipped npm tarball's parsed manifest, sorted file list, and file bytes. */
 export function inspectTarball(data) {
-  const files = readTarball(data);
-  const manifest = files.get("package.json");
+  const contents = readTarball(data);
+  const manifest = contents.get("package.json");
   if (typeof manifest === "undefined") {
     throw new Error("No package.json in the tarball");
   }
-  return { manifest: JSON.parse(manifest), files: [...files.keys()].sort() };
+  return {
+    manifest: JSON.parse(manifest),
+    files: [...contents.keys()].sort(),
+    contents,
+  };
 }
 
 /**
