@@ -750,9 +750,8 @@ export class BodyParser<T = unknown> extends Middleware {
   }
 
   /**
-   * Reads the body through its decoders, each followed by a counter of its
-   * output (`limit`), after a counter of the body as received
-   * (`encoded_limit`). A refusal (or an abort) stops the reading: the
+   * Reads an undecoded body directly, or counts the input and each decoder's
+   * output separately (`encoded_limit` and `limit`). A refusal (or an abort) stops the reading: the
    * request is paused (not destroyed, so that the reply is sent), every
    * decoder destroyed and the connection closed after the reply. A client
    * that goes away is an abort, also once the response has finished. What a
@@ -765,31 +764,33 @@ export class BodyParser<T = unknown> extends Middleware {
     decoders: readonly IDecoder[],
     log: ILog,
   ): Promise<IRead> {
-    const kept: Buffer[] | null =
-      this.#verify_encoded && decoders.length > 0 ? [] : null;
-    const wire = counter(this.#encoded_limit, kept);
-    const stages: Duplex[] = [wire];
+    const direct = decoders.length === 0;
+    const kept: Buffer[] | null = this.#verify_encoded && !direct ? [] : null;
+    const wire = direct ? null : counter(this.#encoded_limit, kept);
+    const stages: (Duplex | Writable)[] = [];
     const trailing: (() => boolean)[] = [];
-    // Over every `zstd` coding of the body
-    const budget: IZstdBudget = { frames: 0, memory: 0 };
-    for (const create of decoders) {
-      const decoder = create(budget);
+    const chunks: Buffer[] = [];
+    if (wire !== null) {
+      // Over every `zstd` coding of the body
+      const budget: IZstdBudget = { frames: 0, memory: 0 };
+      stages.push(wire);
+      for (const create of decoders) {
+        const decoder = create(budget);
+        stages.push(
+          guard(decoder, trailing),
+          decoder,
+          counter(this.#limit, null),
+        );
+      }
       stages.push(
-        guard(decoder, trailing),
-        decoder,
-        counter(this.#limit, null),
+        new Writable({
+          write(chunk: Buffer, _encoding, callback): void {
+            chunks.push(chunk);
+            callback();
+          },
+        }),
       );
     }
-    if (decoders.length === 0) {
-      stages.push(counter(this.#limit, null));
-    }
-    const chunks: Buffer[] = [];
-    const sink = new Writable({
-      write(chunk: Buffer, _encoding, callback): void {
-        chunks.push(chunk);
-        callback();
-      },
-    });
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -827,9 +828,13 @@ export class BodyParser<T = unknown> extends Middleware {
         });
         // Paused (once nothing else reads it), not destroyed: the reply is sent
         guarded(() => {
-          request.unpipe(wire);
+          if (wire === null) {
+            request.pause();
+          } else {
+            request.unpipe(wire);
+          }
         });
-        for (const stream of [...stages, sink]) {
+        for (const stream of stages) {
           stream.destroy();
         }
         guarded(() => {
@@ -846,6 +851,19 @@ export class BodyParser<T = unknown> extends Middleware {
           call();
         } catch (error: unknown) {
           fail(keep(error).error, "A call of the context has failed");
+        }
+      };
+      const finish = (): void => {
+        // Construct the buffers before detaching: if an allocation fails,
+        // the read still fails through the same guarded cleanup.
+        const decoded = Buffer.concat(chunks);
+        const encoded = kept === null ? null : Buffer.concat(kept);
+        if (settle()) {
+          if (failure === null) {
+            resolve({ decoded, encoded });
+          } else {
+            reject(failure.error);
+          }
         }
       };
 
@@ -866,6 +884,9 @@ export class BodyParser<T = unknown> extends Middleware {
         let ended = false;
         const onEnd = (): void => {
           ended = true;
+          if (direct) {
+            late(finish);
+          }
         };
         const onError = (error: unknown): void => {
           late(() => {
@@ -883,30 +904,6 @@ export class BodyParser<T = unknown> extends Middleware {
         cleanups.push(() => {
           request.off("end", onEnd).off("error", onError).off("close", onClose);
         });
-        pipeline([...stages, sink], (error) => {
-          if (error instanceof BindenError) {
-            fail(error, "The body is too large");
-          } else if (error) {
-            const invalid = new BindenError(400, { cause: error });
-            fail(invalid, "The body cannot be decoded");
-          } else if (trailing.some((left) => left())) {
-            const cause = formatStack(new Error(TRAILING));
-            const invalid = new BindenError(400, { cause });
-            fail(invalid, "The body cannot be decoded");
-          } else if (settle()) {
-            if (failure === null) {
-              resolve({
-                decoded: Buffer.concat(chunks),
-                encoded: kept === null ? null : Buffer.concat(kept),
-              });
-            } else {
-              // A cleanup of the context has failed
-              reject(failure.error);
-            }
-          }
-        });
-        request.pipe(wire);
-
         // Once the response has finished, Node.js no longer tells the request
         // that the client has gone away, but its connection closes. A body that
         // has been received whole is still read. (A parser does not start once
@@ -924,6 +921,48 @@ export class BodyParser<T = unknown> extends Middleware {
         cleanups.push(() => {
           socket.off("close", closed);
         });
+        if (wire === null) {
+          const limit = Math.min(this.#limit, this.#encoded_limit);
+          let size = 0;
+          const onData = (input: Buffer | string): void => {
+            late(() => {
+              // As the former Transform, turn any strings emitted by a
+              // request whose encoding was set into UTF-8 bytes.
+              const chunk =
+                typeof input === "string" ? Buffer.from(input) : input;
+              size += chunk.byteLength;
+              if (size > limit) {
+                fail(new BindenError(413), "The body is too large");
+              } else {
+                chunks.push(chunk);
+              }
+            });
+          };
+          cleanups.push(() => {
+            request.off("data", onData);
+          });
+          request.on("data", onData);
+          if (request.readableFlowing === false) {
+            // Adding a data listener leaves an explicitly paused stream paused.
+            request.resume();
+          }
+        } else {
+          pipeline(stages, (error) => {
+            if (error instanceof BindenError) {
+              fail(error, "The body is too large");
+            } else if (error) {
+              const invalid = new BindenError(400, { cause: error });
+              fail(invalid, "The body cannot be decoded");
+            } else if (trailing.some((left) => left())) {
+              const cause = formatStack(new Error(TRAILING));
+              const invalid = new BindenError(400, { cause });
+              fail(invalid, "The body cannot be decoded");
+            } else if (!settled) {
+              late(finish);
+            }
+          });
+          request.pipe(wire);
+        }
       } catch (error: unknown) {
         fail(keep(error).error, "The body cannot be read");
       }

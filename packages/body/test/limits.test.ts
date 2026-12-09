@@ -195,6 +195,34 @@ suite("BodyParser (limits)", () => {
     );
   });
 
+  test("identity counts the smaller byte limit while reading a chunked body", async () => {
+    const headers = { "Content-Encoding": "identity" };
+    for (const limits of [
+      { limit: 4, encoded_limit: 8 },
+      { limit: 8, encoded_limit: 4 },
+    ]) {
+      const parser = new BodyParser(limits);
+      deepStrictEqual(await post(parser, "", headers), accepted(""));
+      deepStrictEqual(await post(parser, "éé", headers), accepted("éé"));
+      deepStrictEqual(
+        await post(
+          parser,
+          chunked(Buffer.from("é"), Buffer.from("é")),
+          headers,
+        ),
+        accepted("éé"),
+      );
+      deepStrictEqual(
+        await post(
+          parser,
+          chunked(Buffer.from("éé"), Buffer.from("a")),
+          headers,
+        ),
+        refused,
+      );
+    }
+  });
+
   test("a small compressed body that decodes to more than `limit`", async () => {
     const parser = new BodyParser({ limit: 1024 });
     const zeros = Buffer.alloc(64 * 1024);

@@ -12,6 +12,7 @@ import {
   ct_text,
   validateResponseOptions,
 } from "./response.js";
+import { type ILayer, Stack, layersOf, markRoot } from "./stack.js";
 import {
   type ILocation,
   type ILogLevel,
@@ -24,14 +25,13 @@ import {
   snapshot,
 } from "./logger.js";
 import {
-  type IDecodedPath,
   type IMatchOptions,
+  type IPathDecodings,
   type IRoutingOptions,
   matchPrefix,
   matchRoute,
   split,
 } from "./route.js";
-import { type ILayer, Stack, layersOf, markRoot } from "./stack.js";
 import { type IMiddleware, Middleware } from "./middleware.js";
 import {
   bodyHeaders,
@@ -761,7 +761,7 @@ export class Binden<
 
     // Split once for every layer of the stack
     const parts = split(path);
-    const decoded: IDecodedPath | null = path.includes("%") ? [] : null;
+    const decoded: IPathDecodings | null = path.includes("%") ? [] : null;
     for (const layer of layersOf(stack)) {
       const level = this.#match(layer, path, parts, decoded);
       if (
@@ -831,7 +831,7 @@ export class Binden<
     layer: ILayer,
     path: string,
     parts: readonly string[],
-    decoded: IDecodedPath | null,
+    decoded: IPathDecodings | null,
   ): ILevel | null {
     const none = {
       params: {},
