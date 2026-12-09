@@ -182,16 +182,16 @@ async function measure(build, scenario) {
       execArgv: [],
     },
   );
-  const exited = new Promise((done) => {
-    server.once("exit", done);
-  });
+  const exited = Promise.withResolvers();
+  server.once("exit", (code) => exited.resolve({ code }));
+  server.once("error", (error) => exited.resolve({ error }));
   const agent = new Agent({ keepAlive: true, maxSockets: connections });
   try {
     const message = () =>
       Promise.race([
         once(server, "message").then(([value]) => value),
-        exited.then((code) => {
-          throw new Error(`Server exited with ${code}`);
+        exited.promise.then(({ code, error }) => {
+          throw error ?? new Error(`Server exited with ${code}`);
         }),
       ]);
     const { port } = await message();
@@ -242,8 +242,11 @@ async function measure(build, scenario) {
       server.disconnect();
     }
     const timer = setTimeout(() => server.kill(), 1000);
-    await exited;
-    clearTimeout(timer);
+    try {
+      await exited.promise;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
