@@ -1,48 +1,74 @@
-// The server of the benchmark (see README.md): a binden application on an
-// ephemeral port of the loopback interface, run in a child process so that
-// the client does not take its CPU. It tells its port to the parent process.
-import { Binden, Router, shutdown } from "binden";
-import { BodyParser } from "@binden/body";
-import { Compression } from "@binden/compression";
+import { hello, json, large, requests, routeCount } from "./scenarios.mjs";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-/** A text of 16 KiB, which compresses well */
-const large = "binden: a simple HTTP framework\n".repeat(512);
+const [root, name] = process.argv.slice(2);
+const scenario = requests.find((entry) => entry.name === name);
+const { strategy = "use", table = false } = scenario;
+const legacy = !existsSync(join(root, "packages/binden/package.json"));
+const core = legacy ? "dist/index.js" : "packages/binden/dist/index.js";
+const { Binden, Router } = await import(pathToFileURL(join(root, core)).href);
+const require = createRequire(join(root, "package.json"));
+const workspace = (packageName) =>
+  import(
+    pathToFileURL(
+      legacy
+        ? require.resolve(`@binden/${packageName}`)
+        : join(root, "packages", packageName, "dist/index.js"),
+    ).href
+  );
 
-const app = new Binden()
-  .route(
+const app = new Binden();
+if (table) {
+  for (let index = 0; index < routeCount; index += 1) {
+    const path =
+      index === routeCount - 1 && name === "last-encoded-use"
+        ? scenario.path
+        : `/static/${index}`;
+    app[strategy](
+      path,
+      new Router().get((context) => context.text(`route ${index}`)),
+    );
+  }
+} else if (name.startsWith("hello")) {
+  app[strategy](
     "/hello",
-    new Router().get((context) => context.text("Hello, World!")),
-  )
-  .route(
-    "/json",
-    new Router().get((context) =>
-      context.json({ hello: "world", list: [1, 2, 3], nested: { ok: true } }),
-    ),
-  )
-  .route(
-    "/users/:user/posts/:post",
-    new Router().get((context) => context.json(context.params)),
-  )
-  .route(
+    new Router().get((context) => context.text(hello)),
+  );
+} else if (name.startsWith("body")) {
+  const { BodyParser } = await workspace("body");
+  app[strategy](
     "/echo",
     new BodyParser({ limit: 1024 * 1024, encoded_limit: 1024 * 1024 }),
     new Router().post((context) => context.json(context.request.body)),
-  )
-  .route(
+  );
+} else if (name === "json") {
+  app[strategy](
+    "/json",
+    new Router().get((context) => context.json(json)),
+  );
+} else if (name === "params") {
+  app.route(
+    "/users/:user/posts/:post",
+    new Router().get((context) => context.json(context.params)),
+  );
+} else {
+  const { Compression } = await workspace("compression");
+  app[strategy](
     "/large",
     new Compression(),
     new Router().get((context) => context.text(large)),
   );
+}
 
 const server = app.createServer({ keepAliveTimeout: 60_000 });
-
 server.listen(0, "127.0.0.1", () => {
-  const { port } = server.address();
-  process.send({ port });
+  process.send({ port: server.address().port });
 });
-
+process.on("message", () => process.send(process.cpuUsage()));
 process.on("disconnect", () => {
-  shutdown(server, { timeout: 1000 }).catch(() => {
-    process.exitCode = 1;
-  });
+  server.close();
+  server.closeAllConnections();
 });
