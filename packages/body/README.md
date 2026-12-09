@@ -149,8 +149,8 @@ memory per `zstd` coding (its frames are decoded one at a time).
 
 Concatenated `gzip` members are one body, and so are concatenated `zstd` frames (RFC 8878), on
 every supported version of Node.js: the parser finds the frames itself, and decodes them one after
-the other, each data frame by a decoder of its own (but an empty one), which gets the bytes of that
-frame only once they have been read. Once the decoder of a frame has ended, before the next frame is decoded, the
+the other. Each data frame that needs a decoder gets its own, which receives only that frame's
+bytes once they have been read. Once the decoder of a frame has ended, before the next frame is decoded, the
 size of its content is checked against the `Frame_Content_Size` that the frame declares, if it
 declares one: a different size is a `400`, however the body is split (and a frame that produces
 more than it declares fails at once). Skippable frames are ignored, and a truncated frame is a
@@ -173,8 +173,8 @@ when smaller, and at least 256 KiB: a request has at most 256 decoders (e.g. of 
 bytes each), and 8 of frames that declare a window of 8 MiB and no size. The next one gets the same
 `413` (`zstd_frames`), before its decoder gets any byte. Frames made up of empty raw or RLE
 blocks with a declared size of zero or no size need no decoder. The parser checks their reserved
-bit, dictionary ID, window, block headers and checksum. Compressed blocks require a payload with
-literals and sequences sections, even when they decode to zero bytes.
+bit, dictionary ID, window, block headers and checksum. Compressed blocks require a decoder and
+a payload with literals and sequences sections, even when they decode to zero bytes.
 
 ## Custom `parse`
 

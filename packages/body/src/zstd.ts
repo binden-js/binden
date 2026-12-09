@@ -65,9 +65,8 @@ export const ZSTD_MAX_FRAMES = 1024;
 
 /**
  * The most memory charged for the decoders of a request (64 MiB), over every
- * `zstd` coding of its body: each data frame that needs a decoder (every one
- * but an empty frame) is charged `ZSTD_DECODER_CHARGE` or the memory of its
- * window, which a decoder allocates (and the garbage collector reclaims)
+ * `zstd` coding of its body. Each frame that needs a decoder is charged,
+ * including a compressed frame that decodes to zero bytes.
  */
 export const ZSTD_MAX_DECODER_MEMORY = 64 * 1024 * 1024;
 
@@ -137,9 +136,8 @@ const dictionarySizes = [0, 1, 2, 4] as const;
  * that each frame declares. What is not a frame throws, and so does a frame
  * of the request beyond `ZSTD_MAX_FRAMES`, or a decoder beyond
  * `ZSTD_MAX_DECODER_MEMORY` (a `413 Content Too Large`, of code
- * `zstd_frames`). An empty frame, whose blocks are all empty, gets no decoder:
- * it is checked here as a decoder would check it (its header, its declared
- * size of 0 if any, its blocks and its checksum).
+ * `zstd_frames`). A frame with only empty raw or RLE blocks, with a declared
+ * size of zero or no declared size, is checked here without a decoder.
  */
 export class ZstdFrames {
   readonly #budget: IZstdBudget;
@@ -181,8 +179,7 @@ export class ZstdFrames {
 
   /**
    * Reads a chunk whole: the pieces of the data frames in it that have a
-   * decoder, in order (the skippable and empty frames are not in them, and
-   * the bytes of two frames are never in one piece)
+   * decoder, in order (the bytes of two frames are never in one piece)
    */
   public scan(chunk: Buffer): IZstdPiece[] {
     const pieces: IZstdPiece[] = [];

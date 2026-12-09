@@ -23,8 +23,8 @@
 //                       rules of scripts/pack-rules.mjs), then the registry for all of them,
 //                       and only then publish them in dependency order
 //     --skip-existing   skip the versions already published from the same archive (`gitHead`
-//                       and `dist.integrity`), to recover a release that failed half-way: from
-//                       the commit of its tag only
+//                       and `dist.integrity`), with the expected dist-tag, to recover a release
+//                       that failed half-way: from the commit of its tag only
 //     --dry-run         everything but the upload (`npm publish --dry-run`): the release job
 //                       runs it before the tag is pushed (`prepareCmd` of .releaserc.json)
 //
@@ -42,6 +42,7 @@ import { npm as execNpm, npmSemver, npmTar } from "./npm.mjs";
 import { join, resolve } from "node:path";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { matchesChannel } from "./release-channel.mjs";
 import { packageErrors } from "./pack-rules.mjs";
 
 const root = join(import.meta.dirname, "..");
@@ -437,11 +438,7 @@ function publish(dir, { skipExisting, dryRun }) {
   const { packages, version } = check();
   const head = git(["rev-parse", "HEAD"]);
   const channel = process.env.RELEASE_CHANNEL ?? "latest";
-  if (
-    (channel !== "latest" && channel !== "next") ||
-    (channel === "next") !== /-rc\.[1-9]\d*$/u.test(version) ||
-    (channel === "latest" && version.includes("-"))
-  ) {
+  if (!matchesChannel(version, channel)) {
     throw new Error(`Invalid release channel ${channel} for ${version}`);
   }
   if (skipExisting) {
@@ -466,17 +463,15 @@ function publish(dir, { skipExisting, dryRun }) {
   const conflicts = [];
   for (const { name, sha, integrity: sum } of archives) {
     const state = existing.get(name);
-    if (process.env.RELEASE_CHANNEL) {
-      const current = distTag(name, channel);
-      if (current !== null && npmSemver().gt(current, version)) {
-        conflicts.push(
-          `${name}'s ${channel} tag (${current}) is newer than ${version}`,
-        );
-      } else if (skipExisting && state && current !== version) {
-        conflicts.push(
-          `${name}@${version} exists but is missing its ${channel} tag`,
-        );
-      }
+    const current = distTag(name, channel);
+    if (current !== null && npmSemver().gt(current, version)) {
+      conflicts.push(
+        `${name}'s ${channel} tag (${current}) is newer than ${version}`,
+      );
+    } else if (skipExisting && state && current !== version) {
+      conflicts.push(
+        `${name}@${version} exists but is missing its ${channel} tag`,
+      );
     }
     if (typeof state === "undefined") {
       log(`${name}@${version} is not published yet`);

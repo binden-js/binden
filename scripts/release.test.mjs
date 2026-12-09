@@ -248,6 +248,7 @@ describe("scripts/release.mjs", () => {
     mkdirSync(path("scripts"));
     for (const script of [
       "release.mjs",
+      "release-channel.mjs",
       "npm.mjs",
       "pack-rules.mjs",
       "tarballs.mjs",
@@ -684,13 +685,22 @@ describe("scripts/release.mjs", () => {
 
     it("does not roll back latest when recovering an older stable version", () => {
       prepare();
-      writeJSON("registry.json.tags", { [names[2]]: { latest: "2.1.0" } });
-      const { status, stderr } = release(["publish", out, "--skip-existing"], {
-        RELEASE_CHANNEL: "latest",
-      });
-      equal(status, 1);
-      match(stderr, /latest tag \(2\.1\.0\) is newer than 2\.0\.0/u);
+      const tags = { [names.at(-1)]: { latest: "2.1.0" } };
+      writeJSON("registry.json.tags", tags);
+      const { RELEASE_CHANNEL: implicitChannel } = {};
+      for (const env of [
+        { RELEASE_CHANNEL: implicitChannel },
+        { RELEASE_CHANNEL: "latest" },
+      ]) {
+        for (const mode of [[], ["--skip-existing"], ["--dry-run"]]) {
+          const { status, stderr } = release(["publish", out, ...mode], env);
+          equal(status, 1);
+          match(stderr, /latest tag \(2\.1\.0\) is newer than 2\.0\.0/u);
+        }
+      }
       deepEqual(npmCalls("publish"), []);
+      deepEqual(readJSON("registry.json.tags"), tags);
+      deepEqual(registry(), {});
     });
 
     it("publishes the archives in dependency order once all are checked", () => {
@@ -698,6 +708,7 @@ describe("scripts/release.mjs", () => {
       succeed(["publish", out]);
       deepEqual(npmCalls("view", "publish"), [
         ...names.map((name) => ["view", `${name}@2.0.0`, "--json"]),
+        ...names.map((name) => ["view", name, "dist-tags", "--json"]),
         ...packages.map(({ file }) => [
           "publish",
           join(out, file),

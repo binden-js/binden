@@ -5,7 +5,11 @@ import {
   type IBindenOptions,
   shutdown,
 } from "../index.js";
-import { EventEmitter, errorMonitor } from "node:events";
+import {
+  EventEmitter,
+  captureRejectionSymbol,
+  errorMonitor,
+} from "node:events";
 import {
   type ICaptured,
   type IListening,
@@ -17,10 +21,10 @@ import {
   sleep,
   within,
 } from "./helpers.js";
+import { IncomingMessage, ServerResponse } from "node:http";
 import { deepStrictEqual, ok, throws } from "node:assert/strict";
 import { kListen, kOwnership, kUnlisten, owners } from "../src/seal.js";
 import { suite, test } from "node:test";
-import { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
 import { Socket } from "node:net";
 
@@ -312,6 +316,114 @@ suite("The observers of the framework on a response", () => {
       "observer",
       "monitor",
       "listener",
+    ]);
+  });
+
+  test("captures a rejected promise from an error listener added by the monitor", async () => {
+    // The global setting applies to emitters created after it changes.
+    const { captureRejections } = EventEmitter;
+    const responses: ServerResponse[] = [];
+    try {
+      EventEmitter.captureRejections = true;
+      responses.push(
+        new ServerResponse(new IncomingMessage(new Socket())),
+        detached(),
+      );
+    } finally {
+      EventEmitter.captureRejections = captureRejections;
+    }
+    const failure = new Error("The send has failed");
+    const rejection = new Error("The listener has failed");
+    for (const emitter of responses) {
+      const called: string[] = [];
+      const captured = Promise.withResolvers<unknown[]>();
+      Object.defineProperty(emitter, captureRejectionSymbol, {
+        value(this: unknown, ...args: unknown[]) {
+          called.push("rejection");
+          captured.resolve([this, ...args]);
+        },
+      });
+      function listener(this: unknown, seen: Error): Promise<never> {
+        called.push("listener");
+        ok(this === emitter);
+        ok(seen === failure);
+        return Promise.reject(rejection);
+      }
+      emitter.on(errorMonitor, (monitored: Error) => {
+        called.push(monitored.message);
+        // Node inspects the returned promise when captureRejections is on.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises
+        emitter.once("error", listener);
+      });
+      let sent: Promise<unknown> | null = null;
+      if (emitter instanceof BindenResponse) {
+        emitter[kListen]("error", () => called.push("observer"));
+        const source = new Readable({
+          read(): void {
+            // Waits for the error.
+          },
+        });
+        sent = emitter.send(source).catch((error: unknown) => error);
+      }
+      ok(emitter.emit("error", failure));
+      const [receiver, error, event, arg] = await within(captured.promise);
+      ok(receiver === emitter);
+      ok(error === rejection);
+      deepStrictEqual([event, arg], ["error", failure]);
+      deepStrictEqual(called, [
+        failure.message,
+        "listener",
+        ...(sent === null ? [] : ["observer"]),
+        "rejection",
+      ]);
+      if (sent !== null) {
+        ok((await within(sent)) === failure);
+      }
+    }
+  });
+
+  test("delivers the monitor of a nested error normally", () => {
+    const response = detached();
+    const seen: string[] = [];
+    const outer = new Error("outer");
+    const nested = new Error("nested");
+    response.on(errorMonitor, (error: Error) => {
+      seen.push(`monitor: ${error.message}`);
+      if (error === outer) {
+        response.once("error", () => response.emit("error", nested));
+      }
+    });
+    response[kListen](
+      "error",
+      (error: Error) => seen.push(`observer: ${error.message}`),
+      { once: false },
+    );
+    ok(response.emit("error", outer));
+    deepStrictEqual(seen, [
+      "monitor: outer",
+      "monitor: nested",
+      "observer: nested",
+      "observer: outer",
+    ]);
+  });
+
+  test("the monitor of the next error runs when the first monitor removes itself", () => {
+    const response = detached();
+    const seen: string[] = [];
+    response.once(errorMonitor, () => {
+      seen.push("first monitor");
+      response.once("error", () => seen.push("listener"));
+    });
+    response[kListen]("error", () => seen.push("observer"), { once: false });
+    response.emit("error", new Error("first"));
+    response.on(errorMonitor, () => seen.push("second monitor"));
+    response.emit("error", new Error("second"));
+    deepStrictEqual(seen, [
+      "first monitor",
+      "listener",
+      "observer",
+      "second monitor",
+      "observer",
     ]);
   });
 

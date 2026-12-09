@@ -1022,6 +1022,8 @@ export class BindenResponse<
   #marker: IMarker | null = null;
   /** The observers of the framework, by event (see `[kListen]()`) */
   readonly #observers = new Map<string | symbol, IObserver[]>();
+  /** The monitor already ran for the error about to be emitted by Node.js */
+  #skipMonitor = false;
   #rights?: IRights;
   /** How a library chooses the representation of the body (see `[kNegotiator]()`) */
   #negotiator: IRepresentationNegotiator | null = null;
@@ -1098,6 +1100,10 @@ export class BindenResponse<
       ...args: unknown[]
     ): boolean {
       try {
+        if (event === errorMonitor && this.#skipMonitor) {
+          this.#skipMonitor = false;
+          return false;
+        }
         if (event === "pipe") {
           this.#piping(args[0]);
         } else if (event === "unpipe") {
@@ -3222,8 +3228,9 @@ export class BindenResponse<
    * of the framework that it has then (see `[kListen]()`): also when a
    * listener throws, which is thrown once they have run. An `error` that the
    * response has no listener of, but observers, is not thrown (as when they
-   * were listeners): only its `errorMonitor` listeners get it before them,
-   * and one of them that throws is thrown once they have run as well.
+   * were listeners). Its `errorMonitor` listeners run before the observers,
+   * as do any error listeners they add. The error of a throwing listener
+   * is still propagated after the observers have run.
    */
   #emit(event: string | symbol, args: unknown[]): boolean {
     const observers = this.#observers.get(event);
@@ -3236,8 +3243,15 @@ export class BindenResponse<
     try {
       if (monitored) {
         parent.emit.call(this, errorMonitor, ...args);
-        for (const listener of rawListenersOf(this, "error")) {
-          Reflect.apply(listener, this, args);
+        if (intrinsic.listenerCount.call(this, "error") !== 0) {
+          // Use Node's delivery so it also sees returned promises. Its
+          // recursive emit of the monitor is skipped once for this error.
+          this.#skipMonitor = true;
+          try {
+            parent.emit.call(this, event, ...args);
+          } finally {
+            this.#skipMonitor = false;
+          }
         }
       } else {
         parent.emit.call(this, event, ...args);

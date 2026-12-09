@@ -13,6 +13,7 @@ import {
 } from "./publish-release.mjs";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { matchesChannel } from "./release-channel.mjs";
 import { parseAudit } from "./audit-report.mjs";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
@@ -106,45 +107,120 @@ test("release plans bind version and notes to the channel and checked-out SHA", 
   equal(releasePlan(dir, "abc", "latest").version, "4.0.0");
 });
 
-test("a retry restores the GitHub Release with the original notes only after a 404", async () => {
-  for (const [channel, version] of [
-    ["next", "4.0.0-rc.1"],
-    ["latest", "4.0.0"],
+test("only canonical stable and RC versions match their release channels", () => {
+  for (const [version, stable, rc] of [
+    ["0.0.0", true, false],
+    ["4.0.0-rc.12", false, true],
+    ["4.0.0-rc.01", false, false],
+    ["4.0.0-rc.0", false, false],
+    ["4.0.0-alpha-rc.1", false, false],
+    ["4.0.0-rc.1+build", false, false],
+    ["4.0.0+build", false, false],
+    ["04.0.0", false, false],
+    ["4.0.0\n", false, false],
+    [null, false, false],
   ]) {
-    for (const status of [200, 404, 403, 503]) {
-      const calls = [];
-      const options = {
+    equal(matchesChannel(version, "latest"), stable, String(version));
+    equal(matchesChannel(version, "next"), rc, String(version));
+    equal(matchesChannel(version, "beta"), false, String(version));
+  }
+});
+
+for (const [channel, tag] of [
+  ["next", "v4.0.0-rc.1"],
+  ["latest", "v4.0.0"],
+]) {
+  const prerelease = channel === "next";
+  const endpoint = "https://api.github.example/repos/owner/repo/releases";
+  const published = { tag_name: tag, draft: false, prerelease };
+  const notFound = () => new Response(null, { status: 404 });
+  const check = (responses, calls, publish) =>
+    ensureGitHubRelease(
+      {
         api: "https://api.github.example",
         repository: "owner/repo",
         token: "fixture",
-        tag: `v${version}`,
+        tag,
         notes: "Original notes",
         channel,
         request: async (url, init) => {
-          calls.push([url, init]);
-          return new Response(null, {
-            status: calls.length === 1 ? status : 201,
-          });
+          const { method = "GET", body, headers } = init;
+          equal(headers.Authorization, "Bearer fixture");
+          calls.push([method, url, body ?? null]);
+          return responses.shift();
         },
-      };
-      if (status === 403 || status === 503) {
-        await rejects(ensureGitHubRelease(options), /Cannot check/u);
-      } else {
-        await ensureGitHubRelease(options);
-      }
-      equal(calls.length, status === 404 ? 2 : 1);
-      if (status === 404) {
-        deepEqual(JSON.parse(calls[1][1].body), {
-          tag_name: `v${version}`,
-          name: `v${version}`,
-          body: "Original notes",
-          prerelease: channel === "next",
-          make_latest: channel === "next" ? "false" : "true",
-        });
-      }
+      },
+      publish,
+    );
+
+  test(`recovery reuses a matching ${channel} GitHub Release`, async () => {
+    const calls = [];
+    await check([Response.json(published)], calls, () => calls.push("publish"));
+    deepEqual(calls, [["GET", `${endpoint}/tags/${tag}`, null], "publish"]);
+  });
+
+  test(`recovery creates a missing ${channel} GitHub Release after publishing`, async () => {
+    const calls = [];
+    const list = `${endpoint}?per_page=100&page=`;
+    await check(
+      [
+        notFound(),
+        Response.json(Array(100).fill({ tag_name: "v1.0.0" })),
+        Response.json([]),
+        new Response(null, { status: 201 }),
+      ],
+      calls,
+      () => calls.push("publish"),
+    );
+    deepEqual(calls.slice(0, 4), [
+      ["GET", `${endpoint}/tags/${tag}`, null],
+      ["GET", `${list}1`, null],
+      ["GET", `${list}2`, null],
+      "publish",
+    ]);
+    const [, , , , [method, url, body]] = calls;
+    equal(method, "POST");
+    equal(url, endpoint);
+    deepEqual(JSON.parse(body), {
+      tag_name: tag,
+      name: tag,
+      body: "Original notes",
+      prerelease,
+      make_latest: prerelease ? "false" : "true",
+    });
+    calls.length = 0;
+    await rejects(
+      check([notFound(), Response.json([])], calls, () => {
+        throw new Error("npm failed");
+      }),
+      /npm failed/u,
+    );
+    equal(calls.length, 2);
+  });
+
+  test(`recovery refuses invalid or inaccessible ${channel} GitHub Release metadata`, async () => {
+    const draft = { ...published, draft: true };
+    for (const responses of [
+      [Response.json(draft)],
+      [Response.json({ ...published, prerelease: !prerelease })],
+      [Response.json({ ...published, tag_name: "v1.0.0" })],
+      [Response.json({ tag_name: tag })],
+      [Response.json(null)],
+      [new Response("{")],
+      [new Response(null, { status: 403 })],
+      [new Response(null, { status: 503 })],
+      [notFound(), Response.json([draft])],
+      [notFound(), Response.json({})],
+      [notFound(), new Response(null, { status: 403 })],
+    ]) {
+      const calls = [];
+      const count = responses.length;
+      await rejects(check(responses, calls, () => calls.push("publish")));
+      equal(calls.length, count);
+      ok(calls.every(([method]) => method === "GET"));
     }
-  }
-});
+  });
+}
 
 test("audit counts are informational and transport or schema errors fail", () => {
   const zero = { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 };
