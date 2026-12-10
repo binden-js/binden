@@ -1,0 +1,8 @@
+{
+  "out": "docs",
+  "entryPoints": ["./index.ts"],
+  "name": "@binden/compression",
+  "exclude": ["test/**/*"],
+  "hideGenerator": true,
+  "gitRevision": "main"
+}

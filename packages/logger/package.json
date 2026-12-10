@@ -1,0 +1,53 @@
+{
+  "name": "@binden/logger",
+  "version": "4.0.0",
+  "description": "A simple logger (based on pino)",
+  "main": "dist/index.js",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "engines": {
+    "node": ">=20.11.0",
+    "npm": ">=10.2.4"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs",
+    "docs:build": "typedoc",
+    "postdocs:build": "prettier -c -w ./docs",
+    "prebuild": "node ../../scripts/clean.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/binden-js/binden.git",
+    "directory": "packages/logger"
+  },
+  "keywords": [
+    "logger"
+  ],
+  "author": "Sergey Bakulin <sergey.bakulin.github@gmail.com>",
+  "license": "MIT",
+  "directories": {
+    "doc": "docs"
+  },
+  "bugs": {
+    "url": "https://github.com/binden-js/logger/issues"
+  },
+  "homepage": "https://github.com/binden-js/logger#readme",
+  "dependencies": {
+    "pino": "^10.3.1"
+  },
+  "devDependencies": {
+    "@binden/tsconfig": "2.0.0",
+    "@types/node": "20.14.9",
+    "prettier": "3.8.4",
+    "ts-node": "10.9.2",
+    "typedoc": "0.28.20",
+    "typescript": "5.5.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "funding": {
+    "type": "Coinbase Commerce",
+    "url": "https://commerce.coinbase.com/checkout/eddfb0f7-20e7-4e0d-8e04-232bbdf0b397"
+  }
+}

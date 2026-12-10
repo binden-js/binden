@@ -1,0 +1,64 @@
+{
+  "name": "binden",
+  "version": "4.0.0",
+  "description": "A simple HTTP server framework",
+  "main": "dist/index.js",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "engines": {
+    "node": ">=20.11.0",
+    "npm": ">=10.2.4"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs",
+    "coverage": "c8 npm test",
+    "docs:build": "typedoc",
+    "postcoverage": "c8 report --reporter=lcov",
+    "postdocs:build": "prettier -c -w docs",
+    "test": "mocha",
+    "prebuild": "node ../../scripts/clean.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/binden-js/binden.git",
+    "directory": "packages/binden"
+  },
+  "keywords": [
+    "HTTP",
+    "REST",
+    "web",
+    "framework"
+  ],
+  "author": "Sergey Bakulin <sergey.bakulin.github@gmail.com>",
+  "license": "MIT",
+  "directories": {
+    "doc": "docs",
+    "test": "test"
+  },
+  "bugs": {
+    "url": "https://github.com/binden-js/binden/issues"
+  },
+  "homepage": "https://github.com/binden-js/binden#readme",
+  "dependencies": {
+    "@binden/logger": "^4.0.0"
+  },
+  "devDependencies": {
+    "@binden/tsconfig": "2.0.0",
+    "@types/mocha": "10.0.7",
+    "@types/node": "22.5.0",
+    "@types/sinon": "17.0.3",
+    "c8": "11.0.0",
+    "fast-json-stringify": "7.0.1",
+    "mocha": "11.0.1",
+    "node-fetch": "3.3.2",
+    "prettier": "3.8.4",
+    "sinon": "19.0.2",
+    "ts-node": "10.9.2",
+    "typedoc": "0.28.19",
+    "typescript": "5.5.4"
+  },
+  "funding": {
+    "type": "Coinbase Commerce",
+    "url": "https://commerce.coinbase.com/checkout/eddfb0f7-20e7-4e0d-8e04-232bbdf0b397"
+  }
+}
