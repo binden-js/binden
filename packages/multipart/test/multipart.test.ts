@@ -118,13 +118,38 @@ describe("Multipart", () => {
     ]);
   });
 
-  it("skips the methods without a body", async (t) => {
+  it("skips bodyless methods before reading headers or the logger, then parses POST", async (t) => {
     const bodies: unknown[] = [];
+    const parsed: unknown[] = [];
+    let logReads = 0;
+    const prepare = (context: Context): void => {
+      if (context.request.method === "POST") {
+        return;
+      }
+      Object.defineProperty(context, "log", {
+        get(): never {
+          logReads += 1;
+          throw new Error("The parser must not get the logger");
+        },
+      });
+      Object.defineProperty(context.request, "headers", {
+        configurable: true,
+        get(): never {
+          throw new Error("The parser must not get the headers");
+        },
+      });
+    };
     const { url } = await serve(t, [
+      prepare,
       multipart(),
       async (context: Context): Promise<void> => {
-        bodies.push(typeof context.request.body);
-        await context.send();
+        if (context.request.method === "POST") {
+          await keep(parsed)(context);
+        } else {
+          Reflect.deleteProperty(context.request, "headers");
+          bodies.push(typeof context.request.body);
+          await context.send();
+        }
       },
     ]);
 
@@ -136,6 +161,19 @@ describe("Multipart", () => {
       equal(reply.status, 200);
     }
     deepEqual(bodies, Array(4).fill("undefined"));
+    equal(logReads, 0);
+    const reply = await post(
+      url,
+      body(
+        part('name="field"', "value"),
+        part('name="file"; filename="a.txt"', "file"),
+      ),
+    );
+    equal(reply.status, 200);
+    deepEqual(parsed, [
+      ["field", "value"],
+      ["file", "a.txt", "text/plain", "file"],
+    ]);
   });
 
   it("skips another media type, without reading its body", async (t) => {

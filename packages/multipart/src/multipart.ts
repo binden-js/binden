@@ -697,6 +697,10 @@ export class Multipart extends Middleware {
   #start(context: Context): Promise<null> | null {
     // Each property of the context is read once
     const { request } = context;
+    const { method = "GET" } = request;
+    if (methods.has(method)) {
+      return null;
+    }
     // What getting it throws (e.g. a `log` getter of a subclass of `Context`)
     // drops the records of the parse, never the parse, as binden drops its
     // own (a logger of binden over nothing drops them)
@@ -711,13 +715,10 @@ export class Multipart extends Middleware {
     const log = childLogger(parent as Context["log"], {
       middleware: Multipart.name,
     });
-    const { method = "GET", headers } = request;
+    const { headers } = request;
     const type = mediaType(headers["content-type"]);
 
-    if (methods.has(method)) {
-      record(log, "debug", "The method has no body to parse", { method });
-      return null;
-    } else if (type !== "multipart/form-data") {
+    if (type !== "multipart/form-data") {
       record(log, "debug", "The body is not `multipart/form-data`", { type });
       return null;
     }

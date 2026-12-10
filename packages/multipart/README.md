@@ -51,6 +51,10 @@ import { Multipart } from "@binden/multipart";
 app.use(new BodyParser(), new Multipart({ storage: {} }));
 ```
 
+Multipart skips GET, HEAD, OPTIONS and TRACE before reading headers or getting
+the logger. When only specific endpoints accept bodies, register BodyParser and
+Multipart on those POST routes to skip the middleware call on other routes.
+
 ### Limits
 
 Nothing limits a request by default but the `fieldSize` of busboy (1 MiB), and a file in memory takes as much memory as it is large: set the limits of your application explicitly. As a starting point for production:
