@@ -244,6 +244,28 @@ suite("BodyParser (read lifecycle)", () => {
     request.destroy();
   });
 
+  test("end cannot replace an abort deferred during listener registration", async () => {
+    const { request, context, controller } = input();
+    const reason = new BindenAbortError("shutdown");
+    request.on("newListener", (event) => {
+      if (event === "data") {
+        controller.abort(reason);
+        request.setEncoding("utf16le");
+        request.emit("end");
+      }
+    });
+    try {
+      await rejects(
+        within(new BodyParser({ verify_encoded: true }).run(context)),
+        (error) => error === reason,
+      );
+      strictEqual(request.listenerCount("data"), 0);
+      strictEqual(request.body, undefined);
+    } finally {
+      request.destroy();
+    }
+  });
+
   for (const encoding of ["latin1", "utf8"] as const) {
     for (const mode of ["raw", "verify", "verify_encoded", "gzip"] as const) {
       test(`byte mode ${mode} rejects a stream set to ${encoding}`, async () => {
