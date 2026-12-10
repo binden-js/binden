@@ -125,6 +125,10 @@ import { Multipart } from "@binden/multipart";
 app.use(new BodyParser({ limit: 1024 * 1024 }), new Multipart());
 ```
 
+Register the parser on the routes that consume a body, as in the `POST /deposit` example.
+A global parser still runs on requests it skips. It reads the method first and returns for GET,
+HEAD, OPTIONS and TRACE before inspecting the content type or creating a logger.
+
 A body is parsed once: another `BodyParser` that selects it later skips it.
 
 ## Content codings
@@ -284,8 +288,8 @@ not been read of the body. A parser that starts later (e.g. after a middleware t
 without `done`) refuses the body with a `500 Internal Server Error` (logged at `error`), never
 with an empty body.
 
-`run()` reads each property of its context once, before anything is awaited (the request, the
-response, the signal and the logger). What getting the logger throws (e.g. a `log` getter of a
+`run()` reads the context properties it needs once, before anything is awaited (the request, then
+the signal and logger for supported methods, and the response for a body it will read). What getting the logger throws (e.g. a `log` getter of a
 subclass of `Context`) drops the records of the parse only, and the parse goes on. What a later use of them throws (but a call of the logger,
 which never fails, see the Logging of binden) stops the parse as any other failure does: the
 request is unpiped, the decoders destroyed, the listeners removed, and the connection closed after

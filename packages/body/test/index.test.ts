@@ -519,6 +519,39 @@ suite("BodyParser", () => {
     }
   });
 
+  test("a global parser skips GET before reading headers, then verifies POST", async () => {
+    let verified = 0;
+    const prepare = (context: Context): void => {
+      const { request } = context;
+      if (request.method === "GET") {
+        function unexpected(): never {
+          throw new Error("The GET body must be left untouched");
+        }
+        Object.defineProperty(request, "content_type", { get: unexpected });
+      }
+    };
+    const parser = new BodyParser({
+      verify: (): void => {
+        verified += 1;
+      },
+    });
+    const server = await serve(prepare, parser);
+    try {
+      const get = await send(server.url, "{x", json, "GET");
+      deepStrictEqual(
+        [get.status, get.body, verified],
+        [200, { type: "undefined" }, 0],
+      );
+      const reply = await send(server.url, '{"ok":true}', json);
+      deepStrictEqual(
+        [reply.status, reply.body, verified],
+        [200, { type: "json", value: { ok: true } }, 1],
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
   test("a body is parsed once", async () => {
     const inputs: string[] = [];
     const parser = new BodyParser({

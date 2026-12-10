@@ -613,7 +613,12 @@ export class BodyParser<T = unknown> extends Middleware {
    * `#read()`), and what the rest of the parse needs of the context
    */
   #start(context: Context): IStarted | null {
-    const { request, signal } = context;
+    const { request } = context;
+    const { method = "GET" } = request;
+    if (BodyParser.#methods.has(method)) {
+      return null;
+    }
+    const { signal } = context;
     // Read once (see `run()`): what getting it throws (e.g. a `log` getter of
     // a subclass of `Context`) drops the records of the parse, never the
     // parse, as binden drops its own (a logger of binden over nothing drops
@@ -629,12 +634,7 @@ export class BodyParser<T = unknown> extends Middleware {
     const log = childLogger(parent as Context["log"], {
       middleware: BodyParser.name,
     });
-    const { method = "GET", content_type } = request;
-
-    if (BodyParser.#methods.has(method)) {
-      record(log, "debug", "A method without a body", { method });
-      return null;
-    }
+    const { content_type } = request;
 
     const kind = content_type === null ? null : this.#kind(content_type, log);
     if (kind === null) {
