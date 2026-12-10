@@ -171,6 +171,7 @@ jobs:
         env:
           EXPECTED_CHECKSUMS: ${{ needs.package.outputs.checksums }}
           GH_TOKEN: ${{ github.token }}
+          BINDEN_RELEASE_READY: ${{ vars.BINDEN_RELEASE_READY }}
         run: |
           test "$(npm --version)" = 11.21.3
           (

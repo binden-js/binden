@@ -127,6 +127,7 @@ async function main() {
     env.GITHUB_WORKFLOW_REF !==
       "binden-js/binden/.github/workflows/ci.yml@refs/heads/main" ||
     env.GITHUB_JOB !== "release" ||
+    env.BINDEN_RELEASE_READY !== "true" ||
     !env.ACTIONS_ID_TOKEN_REQUEST_URL ||
     !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
     !env.GH_TOKEN

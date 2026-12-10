@@ -39,7 +39,9 @@ Review the read-only package job before dispatching CI from protected `main`.
 Publishing requires the `release` GitHub environment and npm Trusted
 Publishing for all five packages. Disable the publication jobs and remove
 the old npm publishing credentials of the four former repositories before
-approving the first dispatch. Existing tags and package versions are retained.
+approving the first dispatch. Set `BINDEN_RELEASE_READY=true` in the
+`release` environment after this cutover. Existing tags and package versions
+are retained.
 
 The package job calculates one version, builds all five tarballs, checks
 their contents and consumer installs, and records checksums. Published
