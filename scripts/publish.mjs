@@ -49,41 +49,95 @@ export function readRelease(
   return { ...manifest, notes: plan.notes, previous: plan.previous };
 }
 
+const registryReadTimeout = 15_000;
+const confirmationTimeout = 300_000;
+const confirmationInterval = 5_000;
+
+const isRecord = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
 export async function publishArchives(
   dir,
   release,
-  { registry, beforePublish = () => {}, cli = npm },
+  {
+    registry,
+    beforePublish = () => {},
+    cli = npm,
+    fetchRegistry = fetch,
+    now = () => performance.now(),
+    sleep = setTimeout,
+  },
 ) {
   const { version, archives } = release;
   const channel = releaseChannel(version);
-  async function state(name) {
-    const response = await fetch(new URL(encodeURIComponent(name), registry), {
-      headers: { "Cache-Control": "no-cache" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (response.status === 404) return { existing: null, tagged: null };
-    if (!response.ok)
-      throw new Error(`Registry read for ${name} returned ${response.status}`);
-    const packument = await response.json();
+
+  async function state(
+    name,
+    timeout = registryReadTimeout,
+    retryTransient = false,
+  ) {
+    const url = new URL(encodeURIComponent(name), registry);
+    const signal = AbortSignal.timeout(timeout);
+    let packument;
+    try {
+      const response = await fetchRegistry(url, {
+        headers: { "Cache-Control": "no-cache" },
+        signal,
+      });
+      if (!response.ok) {
+        // Polling can discard many error responses. Release each response body.
+        await response.body?.cancel().catch(() => {});
+        if (response.status === 404) return { existing: null, tagged: null };
+        if (
+          retryTransient &&
+          (response.status === 429 ||
+            (response.status >= 500 && response.status <= 599))
+        ) {
+          return null;
+        }
+        throw new Error(
+          `Registry read for ${name} returned ${response.status}`,
+        );
+      }
+      packument = await response.json();
+    } catch (error) {
+      if (retryTransient && (signal.aborted || error instanceof TypeError))
+        return null;
+      if (error instanceof SyntaxError)
+        throw new Error(`Invalid registry response for ${name}`, {
+          cause: error,
+        });
+      throw error;
+    }
     if (
+      !isRecord(packument) ||
       packument.name !== name ||
-      !packument.versions ||
-      typeof packument.versions !== "object" ||
-      Array.isArray(packument.versions)
+      !isRecord(packument.versions) ||
+      (packument["dist-tags"] !== undefined &&
+        !isRecord(packument["dist-tags"]))
     ) {
       throw new Error(`Invalid registry response for ${name}`);
     }
+    const existing = packument.versions[version];
+    if (Object.hasOwn(packument.versions, version) && !isRecord(existing))
+      throw new Error(`Invalid registry response for ${name}`);
     return {
-      existing: packument.versions[version] ?? null,
+      existing: existing ?? null,
       tagged: packument["dist-tags"]?.[channel] ?? null,
     };
   }
+
+  function hasTagConflict(tagged) {
+    return (
+      tagged !== null && (!semver.valid(tagged) || semver.gt(tagged, version))
+    );
+  }
+
   const states = await Promise.all(archives.map(({ name }) => state(name)));
   for (const [index, { name, integrity }] of archives.entries()) {
     const { existing, tagged } = states[index];
     if (
-      (tagged !== null &&
-        (!semver.valid(tagged) || semver.gt(tagged, version))) ||
+      hasTagConflict(tagged) ||
       (existing !== null &&
         (existing.dist?.integrity !== integrity || tagged !== version)) ||
       (existing === null && tagged === version)
@@ -112,18 +166,42 @@ export async function publishArchives(
       { stdio: "inherit" },
     );
   }
-  for (const { name, integrity } of archives) {
-    let confirmed = false;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const { existing, tagged } = await state(name);
-      if (tagged === version && existing?.dist?.integrity === integrity) {
-        confirmed = true;
-        break;
-      }
-      await setTimeout(2000);
-    }
-    if (!confirmed)
-      throw new Error(`Registry has not confirmed ${name}@${version}`);
+  const deadline = now() + confirmationTimeout;
+  const pending = new Set(archives);
+  while (pending.size && now() < deadline) {
+    await Promise.all(
+      [...pending].map(async (archive) => {
+        const remaining = Math.floor(deadline - now());
+        if (remaining < 1) return;
+        const { name, integrity } = archive;
+        const result = await state(
+          name,
+          Math.min(registryReadTimeout, remaining),
+          true,
+        );
+        if (result === null) return;
+        const { existing, tagged } = result;
+        if (
+          hasTagConflict(tagged) ||
+          (existing !== null && existing.dist?.integrity !== integrity)
+        ) {
+          throw new Error(
+            `Conflicting version, archive or ${channel} for ${name}`,
+          );
+        }
+        if (tagged === version && existing !== null && now() <= deadline)
+          pending.delete(archive);
+      }),
+    );
+    const remaining = deadline - now();
+    if (pending.size && remaining > 0)
+      await sleep(Math.min(confirmationInterval, remaining));
+  }
+  if (pending.size) {
+    const packages = [...pending].map(({ name }) => `${name}@${version}`);
+    throw new Error(
+      `Registry has not confirmed ${packages.join(", ")} within 5 minutes`,
+    );
   }
 }
 
