@@ -19,7 +19,7 @@
     "docs:build": "typedoc",
     "postcoverage": "c8 report",
     "postdocs:build": "prettier -c -w docs",
-    "test": "node --test dist/test",
+    "test": "node --test dist/test/multipart.test.js",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {

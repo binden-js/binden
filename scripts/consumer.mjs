@@ -35,6 +35,7 @@ try {
     import { BodyParser } from "@binden/body";
     import { Compression } from "@binden/compression";
     import { Multipart } from "@binden/multipart";
+    import { once } from "node:events";
     for (const name of ${JSON.stringify(archives.map(({ name }) => name))}) {
       const manifest = JSON.parse(readFileSync(new URL(import.meta.resolve(name + "/package.json"))));
       strictEqual(manifest.version, ${JSON.stringify(version)});
@@ -42,6 +43,29 @@ try {
     strictEqual(ct_text, "text/plain");
     for (const ctor of [Binden, BindenResponse, Logger, BodyParser, Compression, Multipart]) {
       strictEqual(typeof ctor, "function");
+    }
+    const app = new Binden();
+    app.use(new BodyParser(), new Multipart(), new Compression(), (context) => {
+      const body = context.request.body;
+      return context.json(body instanceof FormData ? Object.fromEntries(body) : body);
+    });
+    const server = app.createServer().listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const url = "http://127.0.0.1:" + server.address().port;
+      const form = new FormData();
+      form.set("value", "multipart");
+      for (const [options, expected] of [
+        [{ body: JSON.stringify({ value: "json" }), headers: { "content-type": "application/json" } }, "json"],
+        [{ body: form }, "multipart"],
+      ]) {
+        const response = await fetch(url, { ...options, method: "POST", signal: AbortSignal.timeout(5000) });
+        strictEqual(response.status, 200);
+        strictEqual((await response.json()).value, expected);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
     }
   `,
   );

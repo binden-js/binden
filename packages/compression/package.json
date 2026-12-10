@@ -15,7 +15,7 @@
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
-    "test": "node --import tsx --test test",
+    "test": "node --import tsx --test test/compression.test.ts",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {
