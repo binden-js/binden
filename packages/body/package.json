@@ -10,12 +10,12 @@
     "npm": ">=10.2.4"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node ../../scripts/build.mjs",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report",
     "postdocs:build": "prettier -c -w docs",
-    "test": "node --import ../../scripts/body-dispatcher.mjs ../../node_modules/mocha/bin/mocha.js --no-config --ui tdd --recursive --extension js --full-trace dist/test",
+    "test": "node ../../scripts/run-body-tests.mjs",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {

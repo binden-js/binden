@@ -10,7 +10,7 @@
     "npm": ">=10.2.4"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node ../../scripts/build.mjs",
     "docs:build": "typedoc",
     "postdocs:build": "prettier -c -w ./docs",
     "prebuild": "node ../../scripts/clean.mjs"

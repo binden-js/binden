@@ -55,7 +55,12 @@ export async function publishArchives(
     if (!response.ok)
       throw new Error(`Registry read for ${name} returned ${response.status}`);
     const packument = await response.json();
-    if (packument.name !== name || typeof packument.versions !== "object") {
+    if (
+      packument.name !== name ||
+      !packument.versions ||
+      typeof packument.versions !== "object" ||
+      Array.isArray(packument.versions)
+    ) {
       throw new Error(`Invalid registry response for ${name}`);
     }
     return {

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import semanticRelease from "semantic-release";
 import { git, json, read } from "./common.mjs";
 
@@ -14,6 +15,16 @@ try {
   git(["clone", "--quiet", "--bare", root, mirror]);
   git(["--git-dir", mirror, "update-ref", "refs/heads/main", sha]);
   git(["clone", "--quiet", "--branch", "main", mirror, checkout]);
+  const repository = "https://github.com/binden-js/binden.git";
+  git(
+    [
+      "config",
+      "--local",
+      `url.${pathToFileURL(mirror).href}.insteadOf`,
+      repository,
+    ],
+    checkout,
+  );
   symlinkSync(
     join(root, "node_modules"),
     join(checkout, "node_modules"),
@@ -38,7 +49,7 @@ try {
       ...config,
       dryRun: true,
       ci: false,
-      repositoryUrl: mirror,
+      repositoryUrl: repository,
     },
     { cwd: checkout, env },
   );
@@ -47,11 +58,7 @@ try {
         sha,
         version: result.nextRelease.version,
         previous: result.lastRelease.version,
-        notes: result.nextRelease.notes
-          .split(mirror)
-          .join("https://github.com/binden-js/binden")
-          .split("file://https://")
-          .join("https://"),
+        notes: result.nextRelease.notes,
       }
     : { sha, version: null };
   json(output, plan);

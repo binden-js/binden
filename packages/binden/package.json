@@ -10,7 +10,7 @@
     "npm": ">=10.2.4"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node ../../scripts/build.mjs",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",

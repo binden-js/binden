@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -44,8 +44,9 @@ test(
             versions: {},
             "dist-tags": {},
           };
-          if (stored.versions[version])
+          if (stored.versions[version]) {
             return reply(409, { error: "already published" });
+          }
           Object.assign(stored.versions, input.versions);
           Object.assign(stored["dist-tags"], input["dist-tags"]);
           for (const [file, encoded] of Object.entries(input._attachments)) {
@@ -65,6 +66,18 @@ test(
         }
         if (data.has(key)) return reply(200, data.get(key));
         if (key !== "binden" && !key.startsWith("@binden/")) {
+          if (key.endsWith(".tgz")) {
+            const upstream = await fetch(
+              new URL(url.pathname, "https://registry.npmjs.org/"),
+              {
+                signal: AbortSignal.timeout(15000),
+              },
+            );
+            res.writeHead(upstream.status, {
+              "Content-Type": "application/octet-stream",
+            });
+            return res.end(Buffer.from(await upstream.arrayBuffer()));
+          }
           const upstream = await fetch(
             `https://registry.npmjs.org/${encodeURIComponent(key)}`,
             {

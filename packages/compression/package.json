@@ -10,12 +10,12 @@
     "npm": ">=11.11.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node ../../scripts/build.mjs",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node --import tsx --test test",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {

@@ -58,6 +58,7 @@ for (const [index, path] of paths.entries()) {
   }
   const manifest = read(join(path, "package.json"));
   const entry = lock.packages[path];
+  const lockedLink = lock.packages[`node_modules/${manifest.name}`];
   const range =
     index === 1
       ? manifest.dependencies["@binden/logger"]
@@ -67,6 +68,10 @@ for (const [index, path] of paths.entries()) {
   if (
     manifest.version !== root.version ||
     entry.version !== root.version ||
+    !lockedLink?.link ||
+    lockedLink.resolved !== path ||
+    (index === 1 && entry.dependencies["@binden/logger"] !== range) ||
+    (index >= 2 && entry.peerDependencies.binden !== range) ||
     range !== `^${root.version}`
   ) {
     throw new Error(`Versions are out of lockstep: ${path}`);

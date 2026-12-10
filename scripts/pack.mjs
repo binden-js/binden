@@ -17,6 +17,7 @@ if (
   throw new Error("Expected a stable release plan for the current commit");
 }
 const { version } = plan;
+const expectedFiles = read("scripts/package-files.json");
 const versioned = (object) => {
   object.version = version;
 };
@@ -57,15 +58,17 @@ const changelog = `# Changelog\n\n${plan.notes.trim()}\n\n${prior.replace(/^# Ch
 writeFileSync(join(output, "CHANGELOG.md"), changelog);
 const archives = paths.map((path) => {
   const [{ name, filename, integrity, files }] = JSON.parse(
-    npm([
-      "pack",
-      "--workspace",
-      path,
-      "--ignore-scripts",
-      "--json",
-      "--pack-destination",
-      output,
-    ]),
+    npm(
+      [
+        "pack",
+        "--workspaces=false",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        output,
+      ],
+      { cwd: resolve(path) },
+    ),
   );
   const contents = readFileSync(join(output, filename));
   if (
@@ -80,6 +83,19 @@ const archives = paths.map((path) => {
     )
   ) {
     throw new Error(`Unexpected files in ${name}`);
+  }
+  const { main, types } = read(join(path, "package.json"));
+  for (const entry of [main, types]) {
+    if (!files.some((file) => file.path === entry.replace(/^\.\//u, ""))) {
+      throw new Error(`Missing ${entry} in ${name}`);
+    }
+  }
+  if (
+    plan.previous === "3.0.0" &&
+    JSON.stringify(files.map((file) => file.path).sort()) !==
+      JSON.stringify(expectedFiles[path.split("/").at(-1)])
+  ) {
+    throw new Error(`Published layout differs from upstream for ${name}`);
   }
   return { name, filename, integrity };
 });

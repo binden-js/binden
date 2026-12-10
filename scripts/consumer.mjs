@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { npm, read } from "./common.mjs";
 
 const source = resolve(process.argv[2] ?? "release-artifacts");
@@ -59,7 +60,9 @@ try {
   `,
   );
   // Invoke the standalone consumer against the types installed with the archives.
-  const compiler = resolve("node_modules/typescript/bin/tsc");
+  const compiler = createRequire(
+    resolve("packages/compression/package.json"),
+  ).resolve("typescript/bin/tsc");
   execFileSync(
     process.execPath,
     [
@@ -69,6 +72,8 @@ try {
       "--target",
       "es2022",
       "--strict",
+      "--types",
+      "node",
       "--noEmit",
       "consumer.mts",
     ],
