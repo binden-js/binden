@@ -222,8 +222,15 @@ new Binden()
 it gets the body once its content codings are removed (a `Buffer`, before its charset is decoded),
 even when it is empty, and, with `verify_encoded: true`, the body as received (`encoded`, within
 `encoded_limit`; `null` otherwise). A `BindenError` that it throws is the reply, any other failure
-is a `500 Internal Server Error`, and its result is ignored. For example, the signature of a
-webhook:
+is a `500 Internal Server Error`, and its result is ignored.
+
+Register the parser before any middleware that calls `request.setEncoding()`. Raw bodies,
+verification and content codings require byte chunks. A stream already set to emit strings, or
+switched to strings during the read, fails with `500 Internal Server Error` in these modes.
+Ordinary identity text, JSON and form parsing also accept string chunks, which are converted to
+UTF-8 before applying byte limits.
+
+For example, to verify a webhook signature:
 
 ```typescript
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -259,9 +266,9 @@ app.use(
 
 ## Aborted requests
 
-The reading, `verify` and `parse` stop once `context.signal` is aborted: a promise of `verify` or
-`parse` that never settles is abandoned (its late rejection is observed), and the parser does not
-stay pending.
+Once `context.signal` is aborted, the parser stops reading, skips callbacks that have yet to run
+and leaves `request.body` as it was. The parser stops waiting for a running `verify` or `parse`
+callback and observes any late rejection.
 
 - A client that goes away gets a `BindenError(400, { code: "aborted" })` (logged at `debug`), also
   when the parser is still reading once the response has finished (e.g. it was not awaited): then
