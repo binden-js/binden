@@ -266,6 +266,26 @@ suite("BodyParser (read lifecycle)", () => {
     }
   });
 
+  test("an abort while checking byte mode at end still wins", async () => {
+    const { request, context, controller } = input();
+    const reason = new BindenAbortError("deadline");
+    const result = new BodyParser({ verify_encoded: true }).run(context);
+    Object.defineProperty(request, "readableEncoding", {
+      get(): null {
+        controller.abort(reason);
+        return null;
+      },
+    });
+    try {
+      request.push(null);
+      await rejects(within(result), (error) => error === reason);
+      strictEqual(request.body, undefined);
+      strictEqual(request.listenerCount("data"), 0);
+    } finally {
+      request.destroy();
+    }
+  });
+
   for (const encoding of ["latin1", "utf8"] as const) {
     for (const mode of ["raw", "verify", "verify_encoded", "gzip"] as const) {
       test(`byte mode ${mode} rejects a stream set to ${encoding}`, async () => {
