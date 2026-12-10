@@ -9,6 +9,42 @@ import { deepEqual, rejects } from "node:assert/strict";
 import { readRelease, publishArchives } from "./publish.mjs";
 import { read } from "./common.mjs";
 
+function fetchNpmRegistry(pathname, fetcher = fetch) {
+  const upstream = new URL("https://registry.npmjs.org/");
+  upstream.pathname = pathname;
+  return fetcher(upstream, {
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+}
+
+test("rehearsal registry pins upstream requests to npm without redirects", async () => {
+  const paths = ["/pino", "/%40types%2Fnode", "/@types/node/-/node-24.0.0.tgz"];
+  const response = new Response();
+  const requests = [];
+  const fetcher = (url, { redirect, signal }) => {
+    requests.push({
+      origin: url.origin,
+      pathname: url.pathname,
+      redirect,
+      active: signal instanceof AbortSignal && !signal.aborted,
+    });
+    return Promise.resolve(response);
+  };
+  for (const pathname of paths) {
+    deepEqual(await fetchNpmRegistry(pathname, fetcher), response);
+  }
+  deepEqual(
+    requests,
+    paths.map((pathname) => ({
+      origin: "https://registry.npmjs.org",
+      pathname,
+      redirect: "error",
+      active: true,
+    })),
+  );
+});
+
 const directory = process.env.BINDEN_RELEASE_ARTIFACTS;
 test(
   "lockstep publication, conflict preflight and recovery via npm CLI",
@@ -66,24 +102,16 @@ test(
         }
         if (data.has(key)) return reply(200, data.get(key));
         if (key !== "binden" && !key.startsWith("@binden/")) {
-          if (key.endsWith(".tgz")) {
-            const upstream = await fetch(
-              new URL(url.pathname, "https://registry.npmjs.org/"),
-              {
-                signal: AbortSignal.timeout(15000),
-              },
-            );
+          const isTarball = key.endsWith(".tgz");
+          const upstream = await fetchNpmRegistry(
+            isTarball ? url.pathname : "/" + encodeURIComponent(key),
+          );
+          if (isTarball) {
             res.writeHead(upstream.status, {
               "Content-Type": "application/octet-stream",
             });
             return res.end(Buffer.from(await upstream.arrayBuffer()));
           }
-          const upstream = await fetch(
-            `https://registry.npmjs.org/${encodeURIComponent(key)}`,
-            {
-              signal: AbortSignal.timeout(15000),
-            },
-          );
           return reply(upstream.status, await upstream.json());
         }
         reply(404, { error: "not found" });
