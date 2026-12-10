@@ -43,6 +43,7 @@ for (const path of paths) {
   json(join(path, "package.json"), p);
 }
 json("package-lock.json", lock);
+json(join(output, "package-lock.json"), lock);
 npm(["run", "release:check"], { stdio: "inherit" });
 npm(["run", "build"], { stdio: "inherit" });
 

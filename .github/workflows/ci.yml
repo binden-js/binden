@@ -14,11 +14,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24.24.0
       - run: npm ci --strict-peer-deps
       - run: npm run lint
+      - run: npm exec --no -- prettier --check 'scripts/**/*.mjs' .github/workflows commitlint.config.js README.md
+      - if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: npm exec --no -- commitlint --from "$BASE" --to HEAD
       - run: npm ls --all
       - run: npm run test:tooling
 
@@ -117,7 +125,7 @@ jobs:
           npm run consumer:check -- release-artifacts
           BINDEN_RELEASE_ARTIFACTS=release-artifacts npm run release:rehearse
           cd release-artifacts
-          sha256sum CHANGELOG.md release-plan.json release-manifest.json *.tgz > SHA256SUMS
+          sha256sum CHANGELOG.md package-lock.json release-plan.json release-manifest.json *.tgz > SHA256SUMS
           echo "checksums=$(sha256sum SHA256SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -128,6 +136,7 @@ jobs:
           path: |
             release-artifacts/*.tgz
             release-artifacts/CHANGELOG.md
+            release-artifacts/package-lock.json
             release-artifacts/release-plan.json
             release-artifacts/release-manifest.json
             release-artifacts/SHA256SUMS

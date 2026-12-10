@@ -167,7 +167,12 @@ async function main() {
     if (semver.gt(last, release.version))
       throw new Error(`A newer release is already tagged: ${last}`);
     const previous = await getRelease(last);
-    if (!previous.ok || (await previous.json()).draft !== false)
+    const record = previous.ok ? await previous.json() : null;
+    if (
+      record?.draft !== false ||
+      record.prerelease !== false ||
+      !record.assets?.some((asset) => asset.name === "CHANGELOG.md")
+    )
       throw new Error(`Finish ${last} before starting another release`);
   }
   const existing = await getRelease(tag);
