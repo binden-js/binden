@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { deepEqual, rejects } from "node:assert/strict";
 import { readRelease, publishArchives } from "./publish.mjs";
 import { read } from "./common.mjs";
+import { releaseChannel } from "./release-version.mjs";
 
 function fetchNpmRegistry(pathname, fetcher = fetch) {
   const upstream = new URL("https://registry.npmjs.org/");
@@ -57,7 +58,27 @@ test(
     const first = readRelease(dir, read(join(dir, "release-plan.json")).sha);
     const temporary = mkdtempSync(join(tmpdir(), "binden-registry-"));
     t.after(() => rmSync(temporary, { recursive: true, force: true }));
-    const data = new Map();
+    const channel = releaseChannel(first.version);
+    const names = first.archives.map(({ name }) => name);
+    const stable = ["2.0.3", "2.0.4", "2.0.1", "3.0.0", "2.0.3"];
+    const data = new Map(
+      names.map((name, index) => [
+        name,
+        {
+          name,
+          versions: { [stable[index]]: { name, version: stable[index] } },
+          "dist-tags": { latest: stable[index] },
+        },
+      ]),
+    );
+    const checkStable = () => {
+      if (channel === "next") {
+        deepEqual(
+          names.map((name) => data.get(name)["dist-tags"].latest),
+          stable,
+        );
+      }
+    };
     const tarballs = new Map();
     const writes = [];
     let failName;
@@ -169,23 +190,28 @@ test(
         );
       });
     const options = { registry, cli };
-    const names = first.archives.map(({ name }) => name);
     failName = names[2];
     await rejects(publishArchives(dir, first, options), /npm exited/u);
-    deepEqual([...data.keys()], names.slice(0, 2));
+    deepEqual(
+      names.filter((name) => data.get(name).versions[first.version]),
+      names.slice(0, 2),
+    );
+    checkStable();
     await publishArchives(dir, first, options);
     deepEqual(writes, [...names.slice(0, 3), ...names.slice(2)]);
-    for (const { name } of first.archives)
-      deepEqual(data.get(name)["dist-tags"].latest, first.version);
+    for (const name of names)
+      deepEqual(data.get(name)["dist-tags"][channel], first.version);
+    checkStable();
     const writesBefore = writes.length;
     const existing = data.get(names[0]).versions[first.version];
     const oldIntegrity = existing.dist.integrity;
     existing.dist.integrity = "sha512-other";
     await rejects(publishArchives(dir, first, options), /Conflicting/u);
     existing.dist.integrity = oldIntegrity;
-    data.get(names[0])["dist-tags"].latest = "9.0.0";
+    data.get(names[0])["dist-tags"][channel] =
+      channel === "next" ? "4.0.0-rc.100" : "9.0.0";
     await rejects(publishArchives(dir, first, options), /Conflicting/u);
-    data.get(names[0])["dist-tags"].latest = first.version;
+    data.get(names[0])["dist-tags"][channel] = first.version;
     deepEqual(writes.length, writesBefore);
 
     writeFileSync(
@@ -217,10 +243,14 @@ test(
         patch,
         read(join(patch, "release-plan.json")).sha,
       );
-      deepEqual(next.version, "4.0.1");
+      deepEqual(next.version, channel === "next" ? "4.0.0-rc.1" : "4.0.1");
       await publishArchives(patch, next, options);
       for (const name of names)
-        deepEqual(data.get(name)["dist-tags"].latest, "4.0.1");
+        deepEqual(data.get(name)["dist-tags"][channel], next.version);
+      checkStable();
+      const writesAfterPatch = writes.length;
+      await rejects(publishArchives(dir, first, options), /Conflicting/u);
+      deepEqual(writes.length, writesAfterPatch);
     }
   },
 );

@@ -33,24 +33,32 @@ package source in the migration are those of the original
 repositories. The imported BodyParser suite needs the npm Undici dispatcher
 installed in its test process on modern Node to compare SocketError classes.
 
-## Releases
+## Release candidates
 
-Review the read-only package job before dispatching CI from protected `main`.
-Publishing requires the `release` GitHub environment and npm Trusted
-Publishing for all five packages. Disable the publication jobs and remove
-the old npm publishing credentials of the four former repositories before
-approving the first dispatch. Set `BINDEN_RELEASE_READY=true` in the
-`release` environment after this cutover. Existing tags and package versions
-are retained.
+Merge into protected `next` to start a release candidate. Checks run on the
+merged commit before the publisher can upload anything. All five packages
+share the same version, starting with `4.0.0-rc.0`. npm installs candidates
+through `binden@next` and `@binden/<package>@next` after the first successful
+publication. Each RC archive pins its internal dependencies to the same RC
+version. The `latest` dist-tag continues to point to the existing stable
+release of each package.
 
-The package job calculates one version, builds all five tarballs, checks
-their contents and consumer installs, and records checksums. Published
-versions and the shared changelog live in the release artifacts and GitHub
-Release. The checkout is not rewritten by a publisher.
+Set the repository variable `BINDEN_NEXT_BASE` to the commit from which the
+`next` branch was created. Configure npm Trusted Publishing for all five
+packages with repository `binden-js/binden`, workflow `ci.yml` and environment
+`release-next`. Restrict the environment to branch `next`, then set its
+`BINDEN_RELEASE_READY` variable to `true`.
 
-npm updates `latest` as each archive is accepted. If the release stops
-partway through, re-run the failed **release** job from the original
-workflow run so it uses the same artifact. A tag, archive integrity or
-`latest` conflict stops recovery for operator review. An expired or missing
-artifact requires recovering that exact artifact before publishing further.
+The package job builds and checks all five tarballs with one version and
+records their checksums. npm updates the `next` dist-tag for each package as
+its tarball is accepted, in dependency order. The GitHub prerelease and
+shared changelog are completed after npm confirms all five archives.
+
+If publication stops partway through, re-run the failed **release** job
+from the original workflow run to reuse its exact artifact. Conflicts in
+the Git tag, archive integrity or `next` dist-tag stop recovery before any
+new upload. An expired or missing artifact requires recovering the exact
+artifact. Finish publication for the current tip of `next` before merging
+another PR. The required package check enforces this sequence.
+
 Audit reports are informational and reviewed manually.

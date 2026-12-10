@@ -1,22 +1,18 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import semver from "semver";
 import { git, json, npm, paths, read } from "./common.mjs";
+import { internalRange } from "./release-version.mjs";
 
 const output = resolve(process.argv[2] ?? "release-artifacts");
 mkdirSync(output, { recursive: true });
 const sha = git(["rev-parse", "HEAD"]);
 const plan = read(process.argv[3] ?? join(output, "release-plan.json"));
-if (
-  plan.sha !== sha ||
-  typeof plan.notes !== "string" ||
-  semver.valid(plan.version) !== plan.version ||
-  semver.prerelease(plan.version)
-) {
-  throw new Error("Expected a stable release plan for the current commit");
+if (plan.sha !== sha || typeof plan.notes !== "string") {
+  throw new Error("Expected a release plan for the current commit");
 }
 const { version } = plan;
+const range = internalRange(version);
 const expectedFiles = read("scripts/package-files.json");
 const versioned = (object) => {
   object.version = version;
@@ -36,8 +32,8 @@ for (const path of paths) {
     ["peerDependencies", "binden"],
   ]) {
     if (p[section]?.[dependency]) {
-      p[section][dependency] = `^${version}`;
-      lock.packages[path][section][dependency] = `^${version}`;
+      p[section][dependency] = range;
+      lock.packages[path][section][dependency] = range;
     }
   }
   json(join(path, "package.json"), p);
@@ -48,7 +44,7 @@ npm(["run", "release:check"], { stdio: "inherit" });
 npm(["run", "build"], { stdio: "inherit" });
 
 const previous = join(output, "previous-CHANGELOG.md");
-if (semver.gte(plan.previous, "4.0.0") && !existsSync(previous)) {
+if (plan.previous !== "3.0.0" && !existsSync(previous)) {
   throw new Error("Missing changelog from the previous Binden release");
 }
 const prior = readFileSync(

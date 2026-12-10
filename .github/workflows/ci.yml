@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches: [main, next]
 
 permissions:
   contents: read
@@ -93,6 +92,9 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       checksums: ${{ steps.pack.outputs.checksums }}
@@ -111,10 +113,16 @@ jobs:
         id: pack
         env:
           GH_TOKEN: ${{ github.token }}
+          BINDEN_NEXT_BASE: ${{ vars.BINDEN_NEXT_BASE }}
+          PLAN_NEXT: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' }}
         run: |
           test "$(npm --version)" = 11.21.3
           mkdir release-artifacts
-          npm run release:plan -- release-artifacts/release-plan.json
+          if [[ "$PLAN_NEXT" == "true" ]]; then
+            node scripts/next-plan.mjs release-artifacts/release-plan.json
+          else
+            npm run release:plan -- release-artifacts/release-plan.json
+          fi
           version="$(node -p 'require("./release-artifacts/release-plan.json").version ?? ""')"
           previous="$(node -p 'require("./release-artifacts/release-plan.json").previous ?? ""')"
           if [ -z "$version" ]; then exit 0; fi
@@ -143,15 +151,18 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && needs.package.outputs.version != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/next' && github.ref_protected && needs.package.outputs.version != ''
     needs: [lint, test, windows, macos, package, audit]
     runs-on: ubuntu-latest
-    environment: release
+    environment: release-next
     concurrency:
-      group: publish-lockstep
+      group: publish-lockstep-next
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: write
+      checks: read
+      pull-requests: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -172,6 +183,7 @@ jobs:
           EXPECTED_CHECKSUMS: ${{ needs.package.outputs.checksums }}
           GH_TOKEN: ${{ github.token }}
           BINDEN_RELEASE_READY: ${{ vars.BINDEN_RELEASE_READY }}
+          BINDEN_NEXT_BASE: ${{ vars.BINDEN_NEXT_BASE }}
         run: |
           test "$(npm --version)" = 11.21.3
           (

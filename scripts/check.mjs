@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { paths, read, workspaces } from "./common.mjs";
+import { internalRange } from "./release-version.mjs";
 
 const upstream = read("scripts/upstream.json");
 const root = read("package.json");
@@ -14,6 +15,7 @@ if (
 ) {
   throw new Error("Unexpected workspace root or lockfile version");
 }
+const expectedRange = internalRange(root.version);
 for (const [index, path] of paths.entries()) {
   const { files } = upstream[workspaces[index]];
   const found = {};
@@ -64,7 +66,7 @@ for (const [index, path] of paths.entries()) {
       ? manifest.dependencies["@binden/logger"]
       : index >= 2
         ? manifest.peerDependencies.binden
-        : `^${root.version}`;
+        : expectedRange;
   if (
     manifest.version !== root.version ||
     entry.version !== root.version ||
@@ -72,7 +74,7 @@ for (const [index, path] of paths.entries()) {
     lockedLink.resolved !== path ||
     (index === 1 && entry.dependencies["@binden/logger"] !== range) ||
     (index >= 2 && entry.peerDependencies.binden !== range) ||
-    range !== `^${root.version}`
+    range !== expectedRange
   ) {
     throw new Error(`Versions are out of lockstep: ${path}`);
   }

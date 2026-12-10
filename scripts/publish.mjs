@@ -2,8 +2,18 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { setTimeout } from "node:timers/promises";
 import semver from "semver";
 import { git, npm, paths, read } from "./common.mjs";
+import { releaseChannel } from "./release-version.mjs";
+import {
+  githubMerge,
+  githubRead,
+  mergeParents,
+  planNext,
+  remoteNext,
+  remoteRcTags,
+} from "./next-plan.mjs";
 
 export function readRelease(
   dir,
@@ -13,13 +23,12 @@ export function readRelease(
   const plan = read(join(dir, "release-plan.json"));
   const manifest = read(join(dir, "release-manifest.json"));
   const { archives, version } = manifest;
+  releaseChannel(version);
   if (
     manifest.sha !== sha ||
     plan.sha !== sha ||
     plan.version !== version ||
     typeof plan.notes !== "string" ||
-    semver.valid(version) !== version ||
-    semver.prerelease(version) ||
     JSON.stringify(archives?.map((item) => item.name)) !==
       JSON.stringify(verifyNames)
   ) {
@@ -37,7 +46,7 @@ export function readRelease(
     if (integrity !== item.integrity)
       throw new Error(`Invalid integrity for ${item.name}`);
   }
-  return { ...manifest, notes: plan.notes };
+  return { ...manifest, notes: plan.notes, previous: plan.previous };
 }
 
 export async function publishArchives(
@@ -46,12 +55,13 @@ export async function publishArchives(
   { registry, beforePublish = () => {}, cli = npm },
 ) {
   const { version, archives } = release;
+  const channel = releaseChannel(version);
   async function state(name) {
     const response = await fetch(new URL(encodeURIComponent(name), registry), {
       headers: { "Cache-Control": "no-cache" },
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.status === 404) return { existing: null, latest: null };
+    if (response.status === 404) return { existing: null, tagged: null };
     if (!response.ok)
       throw new Error(`Registry read for ${name} returned ${response.status}`);
     const packument = await response.json();
@@ -65,20 +75,20 @@ export async function publishArchives(
     }
     return {
       existing: packument.versions[version] ?? null,
-      latest: packument["dist-tags"]?.latest ?? null,
+      tagged: packument["dist-tags"]?.[channel] ?? null,
     };
   }
   const states = await Promise.all(archives.map(({ name }) => state(name)));
   for (const [index, { name, integrity }] of archives.entries()) {
-    const { existing, latest } = states[index];
+    const { existing, tagged } = states[index];
     if (
-      (latest !== null &&
-        (!semver.valid(latest) || semver.gt(latest, version))) ||
+      (tagged !== null &&
+        (!semver.valid(tagged) || semver.gt(tagged, version))) ||
       (existing !== null &&
-        (existing.dist?.integrity !== integrity || latest !== version)) ||
-      (existing === null && latest === version)
+        (existing.dist?.integrity !== integrity || tagged !== version)) ||
+      (existing === null && tagged === version)
     ) {
-      throw new Error(`Conflicting version, archive or latest for ${name}`);
+      throw new Error(`Conflicting version, archive or ${channel} for ${name}`);
     }
   }
   await beforePublish();
@@ -92,7 +102,7 @@ export async function publishArchives(
         "publish",
         join(dir, filename),
         "--tag",
-        "latest",
+        channel,
         "--access",
         "public",
         "--registry",
@@ -105,77 +115,99 @@ export async function publishArchives(
   for (const { name, integrity } of archives) {
     let confirmed = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      const { existing, latest } = await state(name);
-      if (latest === version && existing?.dist?.integrity === integrity) {
+      const { existing, tagged } = await state(name);
+      if (tagged === version && existing?.dist?.integrity === integrity) {
         confirmed = true;
         break;
       }
-      await new Promise((done) => setTimeout(done, 2000));
+      await setTimeout(2000);
     }
     if (!confirmed)
       throw new Error(`Registry has not confirmed ${name}@${version}`);
   }
 }
 
+export function publishChannel(env) {
+  if (
+    env.GITHUB_EVENT_NAME === "push" &&
+    env.GITHUB_REF === "refs/heads/next" &&
+    env.GITHUB_REF_PROTECTED === "true" &&
+    env.GITHUB_REPOSITORY === "binden-js/binden" &&
+    env.GITHUB_WORKFLOW_REF ===
+      "binden-js/binden/.github/workflows/ci.yml@refs/heads/next" &&
+    env.GITHUB_JOB === "release" &&
+    env.BINDEN_RELEASE_READY === "true" &&
+    env.ACTIONS_ID_TOKEN_REQUEST_URL &&
+    env.ACTIONS_ID_TOKEN_REQUEST_TOKEN &&
+    env.GH_TOKEN
+  ) {
+    return "next";
+  }
+  throw new Error("Publishing requires a push to protected next");
+}
+
+async function waitForAnalysis(sha, token) {
+  for (let attempt = 0; attempt < 72; attempt += 1) {
+    const result = await githubRead(`commits/${sha}/check-runs`, token);
+    const check = result?.check_runs?.find(
+      ({ name, head_sha, app }) =>
+        name === "Analyze (javascript-typescript)" &&
+        head_sha === sha &&
+        app?.id === 15368,
+    );
+    if (check?.status === "completed") {
+      if (check.conclusion === "success") return;
+      throw new Error(`CodeQL analysis concluded ${check.conclusion}`);
+    }
+    await setTimeout(5000);
+  }
+  throw new Error("Timed out waiting for CodeQL analysis on next");
+}
+
 async function main() {
   const env = process.env;
-  if (
-    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
-    env.GITHUB_REF !== "refs/heads/main" ||
-    env.GITHUB_REF_PROTECTED !== "true" ||
-    env.GITHUB_REPOSITORY !== "binden-js/binden" ||
-    env.GITHUB_WORKFLOW_REF !==
-      "binden-js/binden/.github/workflows/ci.yml@refs/heads/main" ||
-    env.GITHUB_JOB !== "release" ||
-    env.BINDEN_RELEASE_READY !== "true" ||
-    !env.ACTIONS_ID_TOKEN_REQUEST_URL ||
-    !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
-    !env.GH_TOKEN
-  ) {
-    throw new Error("Publishing requires the protected GitHub release job");
-  }
+  const channel = publishChannel(env);
   const sha = git(["rev-parse", "HEAD"]);
   if (sha !== env.GITHUB_SHA)
     throw new Error("The checkout does not match the requested release");
   const dir = resolve(process.argv[2] ?? "release-artifacts");
   const release = readRelease(dir, sha);
+  if (releaseChannel(release.version) !== channel)
+    throw new Error("Release artifacts do not match the publish channel");
   const tag = `v${release.version}`;
   const ref = `refs/tags/${tag}`;
+  const event = read(env.GITHUB_EVENT_PATH);
+  await githubMerge(
+    env.GITHUB_EVENT_NAME,
+    event,
+    sha,
+    mergeParents(sha),
+    env.GH_TOKEN,
+  );
+  await waitForAnalysis(sha, env.GH_TOKEN);
+  if (remoteNext() !== sha)
+    throw new Error("Publishing requires the current protected next commit");
+  const tags = remoteRcTags();
+  const tagged = tags.find(({ version }) => version === release.version);
+  const expected = await planNext({
+    sha,
+    base: env.BINDEN_NEXT_BASE,
+    previousSha: event.before,
+    tags,
+    getRelease: (version) =>
+      githubRead(`releases/tags/v${version}`, env.GH_TOKEN),
+  });
   if (
-    git(["ls-remote", "origin", "refs/heads/main"]).split(/\s+/u)[0] !== sha &&
-    git(["ls-remote", "--refs", "origin", ref]) === ""
-  ) {
-    throw new Error("A new release must target the current protected main");
-  }
-  git(["fetch", "--tags", "origin"]);
-  const tracked = git(["tag", "--list", "v*"])
-    .split("\n")
-    .filter(
-      (value) =>
-        semver.valid(value) &&
-        semver.gte(value, "4.0.0") &&
-        !semver.prerelease(value),
-    )
-    .sort(semver.rcompare);
-  const last = tracked[0];
+    expected.version !== release.version ||
+    expected.previous !== release.previous
+  )
+    throw new Error("Release artifacts do not match the next RC sequence");
   const api = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases`;
   const headers = {
     Authorization: `Bearer ${env.GH_TOKEN}`,
     Accept: "application/vnd.github+json",
   };
   const getRelease = (name) => fetch(`${api}/tags/${name}`, { headers });
-  if (last && last !== tag) {
-    if (semver.gt(last, release.version))
-      throw new Error(`A newer release is already tagged: ${last}`);
-    const previous = await getRelease(last);
-    const record = previous.ok ? await previous.json() : null;
-    if (
-      record?.draft !== false ||
-      record.prerelease !== false ||
-      !record.assets?.some((asset) => asset.name === "CHANGELOG.md")
-    )
-      throw new Error(`Finish ${last} before starting another release`);
-  }
   const existing = await getRelease(tag);
   if (existing.status !== 404 && !existing.ok)
     throw new Error("Cannot read GitHub Release");
@@ -183,10 +215,9 @@ async function main() {
     const record = await existing.json();
     if (
       record.draft !== false ||
-      record.prerelease !== false ||
+      record.prerelease !== true ||
       record.tag_name !== tag ||
-      last !== tag ||
-      git(["rev-parse", `${ref}^{commit}`]) !== sha
+      tagged?.sha !== sha
     ) {
       throw new Error("GitHub Release metadata conflicts with this archive");
     }
@@ -204,12 +235,9 @@ async function main() {
   await publishArchives(dir, release, {
     registry: "https://registry.npmjs.org/",
     beforePublish() {
-      if (last === tag) {
-        if (git(["rev-parse", `${ref}^{commit}`]) !== sha)
-          throw new Error("Release tag points to another commit");
-      } else {
-        git(["push", "origin", `${sha}:${ref}`]);
-      }
+      if (tagged && tagged.sha !== sha)
+        throw new Error("Release tag points to another commit");
+      if (!tagged) git(["push", "origin", `${sha}:${ref}`]);
     },
   });
   // GitHub creates the Release only after npm confirms all five archives.
@@ -222,7 +250,8 @@ async function main() {
       name: tag,
       body: release.notes,
       draft: false,
-      prerelease: false,
+      prerelease: true,
+      make_latest: "false",
     }),
   });
   if (!created.ok)
