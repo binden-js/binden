@@ -78,7 +78,10 @@ if (
 const scenarios = requests.filter(
   (scenario) =>
     wanted.some((name) => selects(name, scenario)) &&
-    !builds.some((build) => build.legacy && scenario.strategy === "route"),
+    !builds.some(
+      (build) =>
+        build.legacy && (scenario.monorepo || scenario.strategy === "route"),
+    ),
 );
 if (scenarios.length === 0) {
   throw new Error("The selected scenarios require two monorepo builds");
@@ -195,28 +198,31 @@ async function measure(build, scenario) {
         }),
       ]);
     const { port } = await message();
-    const preflight = await fetch(`http://127.0.0.1:${port}${scenario.path}`, {
-      method: scenario.method,
-      headers: scenario.headers,
-      body: scenario.body,
-      signal: AbortSignal.timeout(5000),
-    });
-    if (
-      preflight.status !== 200 ||
-      (await preflight.text()) !== scenario.expected
-    ) {
-      throw new Error(
-        `Unexpected response: ${build.label} ${scenario.name} (HTTP ${preflight.status})`,
-      );
-    }
-    for (const [name, expected] of Object.entries(
-      scenario.expectedHeaders ?? {},
-    )) {
-      const actual = preflight.headers.get(name);
-      if (actual !== expected) {
+    for (const check of [scenario, ...(scenario.preflight ?? [])]) {
+      const response = await fetch(`http://127.0.0.1:${port}${check.path}`, {
+        method: check.method,
+        headers: check.headers,
+        body: check.body,
+        signal: AbortSignal.timeout(5000),
+      });
+      const label = `${build.label} ${scenario.name} ${check.method ?? "GET"} ${check.path}`;
+      if (
+        response.status !== 200 ||
+        (await response.text()) !== check.expected
+      ) {
         throw new Error(
-          `Unexpected response: ${build.label} ${scenario.name} (expected ${name}: ${expected}, got ${actual ?? "(absent)"})`,
+          `Unexpected response: ${label} (HTTP ${response.status})`,
         );
+      }
+      for (const [name, expected] of Object.entries(
+        check.expectedHeaders ?? {},
+      )) {
+        const actual = response.headers.get(name);
+        if (actual !== expected) {
+          throw new Error(
+            `Unexpected response: ${label} (expected ${name}: ${expected}, got ${actual ?? "(absent)"})`,
+          );
+        }
       }
     }
     if (warmup > 0) {

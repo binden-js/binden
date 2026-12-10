@@ -14,6 +14,13 @@ npm run bench
 npm run bench -- --scenario hello-use --scenario first-route --scenario last-route
 ```
 
+Compare parser placement with `hello-global-parser` (BodyParser),
+`hello-global-parsers` (BodyParser and Multipart), and
+`hello-scoped-parsers` (the two parsers registered on POST routes).
+Each measures the same GET as `hello-use` and checks the relevant JSON or
+multipart POST before starting load. These scenarios require monorepo builds.
+Use `hello-nested-access` and `stream` as controls for response lifecycle changes.
+
 To compare two previously built checkouts using the same Node executable:
 
 ```bash

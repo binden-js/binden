@@ -9,7 +9,63 @@ export const json = { hello: "world", list: [1, 2, 3], nested: { ok: true } };
 export const large = "binden: a simple HTTP framework\n".repeat(512);
 export const routeCount = 500;
 
+const echo = {
+  path: "/echo",
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  },
+  body,
+  expected: body,
+};
+const boundary = "binden-benchmark";
+const upload = {
+  path: "/upload",
+  method: "POST",
+  headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+  body: [
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="field"',
+    "",
+    "value",
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="file"; filename="hello.txt"',
+    "Content-Type: text/plain",
+    "",
+    hello,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n"),
+  expected: JSON.stringify(["value", "hello.txt", hello]),
+};
+const short = {
+  path: "/hello",
+  expected: hello,
+  expectedHeaders: { "content-length": String(Buffer.byteLength(hello)) },
+};
+
 const scenarios = [
+  {
+    ...short,
+    name: "hello-global-parser",
+    monorepo: true,
+    preflight: [echo],
+  },
+  {
+    ...short,
+    name: "hello-global-parsers",
+    monorepo: true,
+    preflight: [echo, upload],
+  },
+  {
+    ...short,
+    name: "hello-scoped-parsers",
+    monorepo: true,
+    preflight: [echo, upload],
+  },
+  { ...short, name: "hello-nested-access", path: "/api/hello", monorepo: true },
+  { name: "stream", path: "/stream", expected: hello, monorepo: true },
   { name: "json", path: "/json", expected: JSON.stringify(json) },
   {
     name: "params",
@@ -28,18 +84,8 @@ const scenarios = [
 
 for (const strategy of ["use", "route"]) {
   for (const scenario of [
-    { name: "hello", path: "/hello", expected: hello },
-    {
-      name: "body",
-      path: "/echo",
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
-      },
-      body,
-      expected: body,
-    },
+    { ...short, name: "hello" },
+    { ...echo, name: "body" },
     { name: "first", path: "/static/0", expected: "route 0", table: true },
     {
       name: "last",

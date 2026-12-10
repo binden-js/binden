@@ -1,3 +1,4 @@
+import { Readable, Writable } from "node:stream";
 import { hello, json, large, requests, routeCount } from "./scenarios.mjs";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
@@ -9,7 +10,9 @@ const scenario = requests.find((entry) => entry.name === name);
 const { strategy = "use", table = false } = scenario;
 const legacy = !existsSync(join(root, "packages/binden/package.json"));
 const core = legacy ? "dist/index.js" : "packages/binden/dist/index.js";
-const { Binden, Router } = await import(pathToFileURL(join(root, core)).href);
+const { Binden, Router, Stack } = await import(
+  pathToFileURL(join(root, core)).href
+);
 const require = createRequire(join(root, "package.json"));
 const workspace = (packageName) =>
   import(
@@ -20,8 +23,59 @@ const workspace = (packageName) =>
     ).href
   );
 
-const app = new Binden();
-if (table) {
+const nested = name === "hello-nested-access";
+const app = new Binden(
+  nested
+    ? {
+        access_log: true,
+        logger: new (await workspace("logger")).Logger({
+          level: "info",
+          destination: new Writable({
+            write(_chunk, _encoding, done) {
+              done();
+            },
+          }),
+        }),
+      }
+    : {},
+);
+
+if (scenario.preflight) {
+  const scoped = name === "hello-scoped-parsers";
+  const { BodyParser } = await workspace("body");
+  const bodyParser = new BodyParser();
+  const multipart =
+    scenario.preflight.length > 1
+      ? new (await workspace("multipart")).Multipart()
+      : null;
+  if (!scoped) {
+    app.use(...(multipart ? [bodyParser, multipart] : [bodyParser]));
+  }
+  app.use(
+    "/echo",
+    new Router().post(...(scoped ? [bodyParser] : []), (context) =>
+      context.json(context.request.body),
+    ),
+  );
+  if (multipart) {
+    app.use(
+      "/upload",
+      new Router().post(...(scoped ? [multipart] : []), async (context) => {
+        const form = context.request.body;
+        const file = form.get("file");
+        await context.json([form.get("field"), file.name, await file.text()]);
+      }),
+    );
+  }
+}
+
+if (nested) {
+  const routes = new Stack().use(
+    "/hello",
+    new Router().get((context) => context.text(hello)),
+  );
+  app.mount("/api", routes);
+} else if (table) {
   for (let index = 0; index < routeCount; index += 1) {
     const path =
       index === routeCount - 1 && name === "last-encoded-use"
@@ -43,6 +97,12 @@ if (table) {
     "/echo",
     new BodyParser({ limit: 1024 * 1024, encoded_limit: 1024 * 1024 }),
     new Router().post((context) => context.json(context.request.body)),
+  );
+} else if (name === "stream") {
+  const chunk = Buffer.from(hello);
+  app.use(
+    "/stream",
+    new Router().get((context) => context.send(Readable.from([chunk]))),
   );
 } else if (name === "json") {
   app[strategy](
