@@ -40,14 +40,18 @@ const app = new Binden(
     : {},
 );
 
-if (scenario.preflight) {
+if (
+  name === "hello-global-parser" ||
+  name === "hello-global-parsers" ||
+  name === "hello-scoped-parsers"
+) {
   const scoped = name === "hello-scoped-parsers";
   const { BodyParser } = await workspace("body");
   const bodyParser = new BodyParser();
   const multipart =
-    scenario.preflight.length > 1
-      ? new (await workspace("multipart")).Multipart()
-      : null;
+    name === "hello-global-parser"
+      ? null
+      : new (await workspace("multipart")).Multipart();
   if (!scoped) {
     app.use(...(multipart ? [bodyParser, multipart] : [bodyParser]));
   }
