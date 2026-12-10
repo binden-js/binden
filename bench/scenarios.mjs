@@ -21,6 +21,7 @@ const scenarios = [
     name: "compression",
     path: "/large",
     headers: { "accept-encoding": "br, gzip" },
+    expectedHeaders: { "content-encoding": "br" },
     expected: large,
   },
 ];

@@ -209,6 +209,16 @@ async function measure(build, scenario) {
         `Unexpected response: ${build.label} ${scenario.name} (HTTP ${preflight.status})`,
       );
     }
+    for (const [name, expected] of Object.entries(
+      scenario.expectedHeaders ?? {},
+    )) {
+      const actual = preflight.headers.get(name);
+      if (actual !== expected) {
+        throw new Error(
+          `Unexpected response: ${build.label} ${scenario.name} (expected ${name}: ${expected}, got ${actual ?? "(absent)"})`,
+        );
+      }
+    }
     if (warmup > 0) {
       const warm = await load(agent, port, scenario, warmup);
       if (warm.errors || warm.timeouts) {
