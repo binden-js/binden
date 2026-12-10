@@ -1,0 +1,79 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { paths, read, workspaces } from "./common.mjs";
+
+const upstream = read("scripts/upstream.json");
+const root = read("package.json");
+const lock = read("package-lock.json");
+if (
+  !root.private ||
+  JSON.stringify(root.workspaces) !== JSON.stringify(paths) ||
+  lock.version !== root.version ||
+  lock.packages[""].version !== root.version
+) {
+  throw new Error("Unexpected workspace root or lockfile version");
+}
+for (const [index, path] of paths.entries()) {
+  const { files } = upstream[workspaces[index]];
+  const found = {};
+  if (process.argv.includes("--upstream")) {
+    for (const entry of ["index.ts", "LICENSE", "src", "test", "fixtures"]) {
+      if (
+        !Object.keys(files).some(
+          (name) => name === entry || name.startsWith(entry + "/"),
+        )
+      ) {
+        if (readdirSync(path).includes(entry))
+          throw new Error(`Unexpected ${path}/${entry}`);
+        continue;
+      }
+      walk(entry);
+    }
+    function walk(relative) {
+      const location = join(path, relative);
+      const stat = lstatSync(location);
+      if (stat.isDirectory()) {
+        for (const entry of readdirSync(location)) walk(relative + "/" + entry);
+        return;
+      }
+      if (!stat.isFile()) throw new Error(`Unexpected file type: ${location}`);
+      const contents = readFileSync(location);
+      found[relative] = [
+        stat.mode & 0o111 ? "100755" : "100644",
+        createHash("sha1")
+          .update(`blob ${contents.length}\0`)
+          .update(contents)
+          .digest("hex"),
+      ];
+    }
+    for (const file of new Set([
+      ...Object.keys(files),
+      ...Object.keys(found),
+    ])) {
+      if (String(files[file]) !== String(found[file])) {
+        throw new Error(`Upstream mismatch: ${path}/${file}`);
+      }
+    }
+  }
+  const manifest = read(join(path, "package.json"));
+  const entry = lock.packages[path];
+  const range =
+    index === 1
+      ? manifest.dependencies["@binden/logger"]
+      : index >= 2
+        ? manifest.peerDependencies.binden
+        : `^${root.version}`;
+  if (
+    manifest.version !== root.version ||
+    entry.version !== root.version ||
+    range !== `^${root.version}`
+  ) {
+    throw new Error(`Versions are out of lockstep: ${path}`);
+  }
+  if (process.argv.includes("--upstream")) {
+    console.log(
+      `${manifest.name}: ${Object.keys(files).length} upstream blobs match ${upstream[workspaces[index]].sha}`,
+    );
+  }
+}

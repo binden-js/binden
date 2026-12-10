@@ -1,0 +1,8 @@
+{
+  "out": "docs",
+  "entryPoints": ["./index.ts"],
+  "name": "@binden/body",
+  "exclude": ["test/**/*"],
+  "hideGenerator": true,
+  "gitRevision": "main"
+}

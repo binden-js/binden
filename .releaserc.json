@@ -1,1 +1,41 @@
-{ "extends": "@binden/semantic-release-config" }
+{
+  "branches": [
+    "main"
+  ],
+  "plugins": [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        "preset": "conventionalcommits",
+        "releaseRules": [
+          {
+            "breaking": true,
+            "release": "major"
+          },
+          {
+            "type": "build",
+            "release": "patch"
+          },
+          {
+            "type": "dependencies",
+            "release": "patch"
+          },
+          {
+            "type": "peerDependencies",
+            "release": "patch"
+          },
+          {
+            "type": "initial",
+            "release": "minor"
+          }
+        ]
+      }
+    ],
+    [
+      "@semantic-release/release-notes-generator",
+      {
+        "preset": "conventionalcommits"
+      }
+    ]
+  ]
+}
