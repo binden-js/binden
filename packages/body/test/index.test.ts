@@ -18,6 +18,7 @@ import {
 } from "./helpers.js";
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { suite, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { once } from "node:events";
 
 /** Sends one request through the middlewares (then `echo`) */
@@ -616,5 +617,55 @@ suite("BodyParser", () => {
       [result.status, result.body],
       [200, { type: "text", value: "éé" }],
     );
+  });
+
+  test("an encoding installed as reading starts cannot silently discard a raw byte", async () => {
+    const prepare = ({ request }: Context): void => {
+      const change = (event: string | symbol): void => {
+        if (event === "data") {
+          request.off("newListener", change);
+          request.setEncoding("utf16le");
+        }
+      };
+      request.on("newListener", change);
+    };
+    const calls: string[] = [];
+    const verify = (bytes: Buffer): void => {
+      calls.push(bytes.toString("hex"));
+    };
+    const raw = new BodyParser({ type: (): "raw" => "raw", verify });
+    const encoded = new BodyParser({ verify_encoded: true });
+    const headers = { "Content-Type": ct_text };
+
+    for (const parser of [raw, encoded]) {
+      const reply = await post([prepare, parser], Buffer.from([65]), headers);
+      deepStrictEqual([reply.status, reply.connection], [500, "close"]);
+    }
+    deepStrictEqual(calls, []);
+    deepStrictEqual((await post([raw], Buffer.from([65]), headers)).body, {
+      type: "buffer",
+      value: "41",
+    });
+    deepStrictEqual((await post([raw], "", headers)).body, {
+      type: "buffer",
+      value: "",
+    });
+    deepStrictEqual(calls, ["41", ""]);
+  });
+
+  test("a source must stay in byte mode through the end of a compressed upload", async () => {
+    const prepare = ({ request }: Context): void => {
+      request.once("end", (): void => {
+        request.setEncoding("utf8");
+      });
+    };
+    const body = gzipSync("hello");
+    const headers = { "Content-Type": ct_text, "Content-Encoding": "gzip" };
+    const parser = new BodyParser();
+    deepStrictEqual((await post([prepare, parser], body, headers)).status, 500);
+    deepStrictEqual((await post([parser], body, headers)).body, {
+      type: "text",
+      value: "hello",
+    });
   });
 });

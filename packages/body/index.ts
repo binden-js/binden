@@ -973,9 +973,21 @@ export class BodyParser<T = unknown> extends Middleware {
         let ended = false;
         const onEnd = (): void => {
           ended = true;
-          if (direct) {
-            late(finish);
-          }
+          late(() => {
+            if (hasSettled() || afterRegistration !== null) {
+              return;
+            }
+            // A decoder can consume an incomplete code unit without emitting
+            // a string chunk. Check the source before accepting its end.
+            if (
+              (!direct || requiresBytes) &&
+              request.readableEncoding !== null
+            ) {
+              fail(decodedStream(), DECODED_STREAM);
+            } else if (direct) {
+              finish();
+            }
+          });
         };
         const onError = (error: unknown): void => {
           late(() => {
