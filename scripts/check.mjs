@@ -16,10 +16,15 @@ if (
   throw new Error("Unexpected workspace root or lockfile version");
 }
 const expectedRange = internalRange(root.version);
+const mitLicense = readFileSync("LICENSE");
+const relicensed = new Set(["body", "compression", "multipart"]);
+const verifyUpstream = process.argv.includes("--upstream");
 for (const [index, path] of paths.entries()) {
-  const { files } = upstream[workspaces[index]];
-  const found = {};
-  if (process.argv.includes("--upstream")) {
+  const workspace = workspaces[index];
+  const { files, sha } = upstream[workspace];
+  const licenseChanged = relicensed.has(workspace);
+  if (verifyUpstream) {
+    const found = {};
     for (const entry of ["index.ts", "LICENSE", "src", "test", "fixtures"]) {
       if (
         !Object.keys(files).some(
@@ -53,6 +58,8 @@ for (const [index, path] of paths.entries()) {
       ...Object.keys(files),
       ...Object.keys(found),
     ])) {
+      // The migration snapshot retains the original AGPL license blobs.
+      if (file === "LICENSE" && licenseChanged) continue;
       if (String(files[file]) !== String(found[file])) {
         throw new Error(`Upstream mismatch: ${path}/${file}`);
       }
@@ -60,6 +67,15 @@ for (const [index, path] of paths.entries()) {
   }
   const manifest = read(join(path, "package.json"));
   const entry = lock.packages[path];
+  if (
+    manifest.license !== "MIT" ||
+    entry?.license !== "MIT" ||
+    !readFileSync(join(path, "LICENSE")).equals(mitLicense)
+  ) {
+    throw new Error(
+      `Invalid MIT license metadata or text for ${manifest.name}`,
+    );
+  }
   const lockedLink = lock.packages[`node_modules/${manifest.name}`];
   const range =
     index === 1
@@ -78,9 +94,10 @@ for (const [index, path] of paths.entries()) {
   ) {
     throw new Error(`Versions are out of lockstep: ${path}`);
   }
-  if (process.argv.includes("--upstream")) {
+  if (verifyUpstream) {
+    const count = Object.keys(files).length - Number(licenseChanged);
     console.log(
-      `${manifest.name}: ${Object.keys(files).length} upstream blobs match ${upstream[workspaces[index]].sha}`,
+      `${manifest.name}: ${count} upstream blobs match ${sha}, MIT verified`,
     );
   }
 }

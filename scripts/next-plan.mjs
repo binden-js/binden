@@ -28,6 +28,15 @@ export function requireMergedPush(
   parents,
   pullRequests,
 ) {
+  const merged = pullRequests.find(
+    (pr) =>
+      pr.state === "closed" &&
+      pr.merged_at &&
+      pr.merge_commit_sha === sha &&
+      pr.base?.ref === "next" &&
+      pr.base?.repo?.full_name === "binden-js/binden" &&
+      pr.head?.sha === parents[1],
+  );
   if (
     eventName !== "push" ||
     event.ref !== nextRef ||
@@ -37,18 +46,11 @@ export function requireMergedPush(
     event.after !== sha ||
     parents.length !== 2 ||
     event.before !== parents[0] ||
-    !pullRequests.some(
-      (pr) =>
-        pr.state === "closed" &&
-        pr.merged_at &&
-        pr.merge_commit_sha === sha &&
-        pr.base?.ref === "next" &&
-        pr.base?.repo?.full_name === "binden-js/binden" &&
-        pr.head?.sha === parents[1],
-    )
+    !merged
   ) {
     throw new Error("The next push must be a single GitHub PR merge");
   }
+  return merged;
 }
 
 export function completedPrerelease(release, version) {
@@ -123,7 +125,7 @@ export async function githubMerge(eventName, event, sha, parents, token) {
     }
     if (attempt < 3) await setTimeout(1000);
   }
-  requireMergedPush(eventName, event, sha, parents, pullRequests ?? []);
+  return requireMergedPush(eventName, event, sha, parents, pullRequests ?? []);
 }
 
 export function remoteNext() {
@@ -166,14 +168,15 @@ async function main() {
     throw new Error(
       "The checkout or next base moved. Re-run against the updated branch",
     );
-  if (onPush)
-    await githubMerge(
-      env.GITHUB_EVENT_NAME,
-      event,
-      sha,
-      mergeParents(sha),
-      env.GH_TOKEN,
-    );
+  const pullRequest = onPush
+    ? await githubMerge(
+        env.GITHUB_EVENT_NAME,
+        event,
+        sha,
+        mergeParents(sha),
+        env.GH_TOKEN,
+      )
+    : event.pull_request;
   const tags = remoteRcTags();
   const { version, previous } = await planNext({
     sha,
@@ -183,7 +186,8 @@ async function main() {
     getRelease: (version) =>
       githubRead(`releases/tags/v${version}`, env.GH_TOKEN),
   });
-  const summary = git(["log", "-1", "--format=%s", sha]);
+  const summary =
+    pullRequest.title?.trim() || git(["log", "-1", "--format=%s", sha]);
   const url = `https://github.com/binden-js/binden/compare/v${previous}...v${version}`;
   json(resolve(process.argv[2] ?? "release-plan.json"), {
     sha,

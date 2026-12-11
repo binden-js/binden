@@ -2,14 +2,16 @@
 
 This repository builds and releases five packages together with one version.
 
-| Package               | Workspace                                    | License       |
-| --------------------- | -------------------------------------------- | ------------- |
-| `binden`              | [packages/binden](packages/binden)           | MIT           |
-| `@binden/logger`      | [packages/logger](packages/logger)           | MIT           |
-| `@binden/body`        | [packages/body](packages/body)               | AGPL-3.0-only |
-| `@binden/compression` | [packages/compression](packages/compression) | AGPL-3.0-only |
-| `@binden/multipart`   | [packages/multipart](packages/multipart)     | AGPL-3.0-only |
+| Package               | Workspace                                    | License |
+| --------------------- | -------------------------------------------- | ------- |
+| `binden`              | [packages/binden](packages/binden)           | MIT     |
+| `@binden/logger`      | [packages/logger](packages/logger)           | MIT     |
+| `@binden/body`        | [packages/body](packages/body)               | MIT     |
+| `@binden/compression` | [packages/compression](packages/compression) | MIT     |
+| `@binden/multipart`   | [packages/multipart](packages/multipart)     | MIT     |
 
+All five packages use the [MIT license](LICENSE) starting with
+`4.0.0-rc.2`. Earlier releases retain the license included in their archives.
 See each workspace for its API, Node engine, and original changelog. The first
 planned common release is 4.0.0. Update installed middleware and `binden`
 together because the middleware packages peer-depend on the common major.
@@ -28,10 +30,10 @@ npm run release:check -- --upstream
 ```
 
 The fixture in `scripts/upstream.json` records the imported Git blobs.
-Use `--upstream` to verify the migration snapshot. The test files and
-package source in the migration are those of the original
-repositories. The imported BodyParser suite needs the npm Undici dispatcher
-installed in its test process on modern Node to compare SocketError classes.
+Use `--upstream` to verify the imported source, tests, and fixtures. The
+check also verifies the current MIT license in each workspace. The imported
+BodyParser suite needs the npm Undici dispatcher installed in its test process
+on modern Node to compare SocketError classes.
 
 ## Release candidates
 

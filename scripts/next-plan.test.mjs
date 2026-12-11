@@ -128,12 +128,13 @@ test("a release push must match the merged PR, both parents, and the next ref", 
   };
   const pr = {
     state: "closed",
+    title: "metadata: license all Binden packages under MIT",
     merged_at: "2026-12-11T00:00:00Z",
     merge_commit_sha: first,
     base: { ref: "next", repo: { full_name: "binden-js/binden" } },
     head: { sha: head },
   };
-  requireMergedPush("push", event, first, [base, head], [pr]);
+  equal(requireMergedPush("push", event, first, [base, head], [pr]), pr);
   for (const kind of ["pull_request", "workflow_dispatch"]) {
     throws(
       () => requireMergedPush(kind, event, first, [base, head], [pr]),

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -37,8 +37,15 @@ try {
     import { Multipart } from "@binden/multipart";
     import { once } from "node:events";
     for (const name of ${JSON.stringify(archives.map(({ name }) => name))}) {
-      const manifest = JSON.parse(readFileSync(new URL(import.meta.resolve(name + "/package.json"))));
-      strictEqual(manifest.version, ${JSON.stringify(version)});
+      const manifestUrl = import.meta.resolve(name + "/package.json");
+      const manifest = JSON.parse(readFileSync(new URL(manifestUrl)));
+      strictEqual(manifest.version, ${JSON.stringify(version)}, name + " version");
+      strictEqual(manifest.license, "MIT", name + " license identifier");
+      strictEqual(
+        readFileSync(new URL("LICENSE", manifestUrl), "utf8"),
+        ${JSON.stringify(readFileSync("LICENSE", "utf8"))},
+        name + " license text",
+      );
     }
     strictEqual(ct_text, "text/plain");
     for (const ctor of [Binden, BindenResponse, Logger, BodyParser, Compression, Multipart]) {
