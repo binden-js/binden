@@ -1,32 +1,21 @@
-import Pino from "pino";
-import { Logger } from "@binden/logger";
-import { BindenError } from "./error.js";
-import { Context } from "./context.js";
-/* c8 ignore start */
-export const serializers = {
-  error: Pino.stdSerializers.wrapErrorSerializer((error) => {
-    if (error.raw instanceof BindenError) {
-      const { status, expose, json } = error.raw;
-      return { status, expose, json, ...error };
-    }
-    return error;
-  }),
-  request: Pino.stdSerializers.wrapRequestSerializer(
-    /* eslint-disable-next-line @typescript-eslint/no-unused-vars */
-    ({ id: _id, ...rest }) => rest,
-  ),
-  response: Pino.stdSerializers.res,
-  context: (input: unknown): unknown => {
-    if (input instanceof Context) {
-      return {
-        ...input,
-        request: serializers.request(input.request),
-        response: serializers.response(input.response),
-      };
-    }
-    return input;
-  },
-};
-/* c8 ignore stop */
+export interface Logger {
+  fatal(message: string, extra?: Record<string, unknown>): void;
+  error(message: string, extra?: Record<string, unknown>): void;
+  warn(message: string, extra?: Record<string, unknown>): void;
+  info(message: string, extra?: Record<string, unknown>): void;
+  debug(message: string, extra?: Record<string, unknown>): void;
+  trace(message: string, extra?: Record<string, unknown>): void;
+  child(params?: Record<string, unknown>): Logger;
+}
 
-export default new Logger({ serializers });
+const noop = () => {};
+
+export const dummyLogger: Logger = Object.freeze({
+  fatal: noop,
+  error: noop,
+  warn: noop,
+  info: noop,
+  debug: noop,
+  trace: noop,
+  child: () => dummyLogger,
+});

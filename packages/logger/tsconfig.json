@@ -1,1 +1,9 @@
-{ "extends": "@binden/tsconfig", "compilerOptions": { "outDir": "./dist" } }
+{
+  "extends": "@binden/tsconfig",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "types": ["node"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext"
+  }
+}

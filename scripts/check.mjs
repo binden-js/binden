@@ -77,20 +77,15 @@ for (const [index, path] of paths.entries()) {
     );
   }
   const lockedLink = lock.packages[`node_modules/${manifest.name}`];
-  const range =
-    index === 1
-      ? manifest.dependencies["@binden/logger"]
-      : index >= 2
-        ? manifest.peerDependencies.binden
-        : expectedRange;
+  const isMiddleware = workspace !== "logger" && workspace !== "binden";
   if (
     manifest.version !== root.version ||
     entry.version !== root.version ||
     !lockedLink?.link ||
     lockedLink.resolved !== path ||
-    (index === 1 && entry.dependencies["@binden/logger"] !== range) ||
-    (index >= 2 && entry.peerDependencies.binden !== range) ||
-    range !== expectedRange
+    (isMiddleware &&
+      (manifest.peerDependencies?.binden !== expectedRange ||
+        entry.peerDependencies?.binden !== expectedRange))
   ) {
     throw new Error(`Versions are out of lockstep: ${path}`);
   }
