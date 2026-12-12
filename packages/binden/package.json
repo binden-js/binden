@@ -39,9 +39,6 @@
     "url": "https://github.com/binden-js/binden/issues"
   },
   "homepage": "https://github.com/binden-js/binden#readme",
-  "dependencies": {
-    "@binden/logger": "^4.0.0"
-  },
   "devDependencies": {
     "@binden/tsconfig": "2.0.0",
     "@types/mocha": "10.0.7",

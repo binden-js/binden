@@ -27,14 +27,9 @@ for (const path of paths) {
   const p = read(join(path, "package.json"));
   versioned(p);
   versioned(lock.packages[path]);
-  for (const [section, dependency] of [
-    ["dependencies", "@binden/logger"],
-    ["peerDependencies", "binden"],
-  ]) {
-    if (p[section]?.[dependency]) {
-      p[section][dependency] = range;
-      lock.packages[path][section][dependency] = range;
-    }
+  if (p.peerDependencies?.binden) {
+    p.peerDependencies.binden = range;
+    lock.packages[path].peerDependencies.binden = range;
   }
   json(join(path, "package.json"), p);
 }

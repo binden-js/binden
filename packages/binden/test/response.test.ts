@@ -5,7 +5,7 @@ import { writeFile, rm, mkdir, rmdir, stat } from "node:fs/promises";
 import { IncomingMessage, Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import fastJSON from "fast-json-stringify";
-import fetch from "node-fetch";
+import fetch, { type RequestInit } from "node-fetch";
 import type { Stats } from "node:fs";
 
 import {
@@ -372,21 +372,18 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg);
   });
 
-  test(".sendFile() (304 response with `If-Modified-Since`)", async () => {
-    const serverPromise = new Promise<void>((resolve, reject) => {
+  async function fetchFile(options: RequestInit, stats?: Stats) {
+    const sent = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
-        response
-          .sendFile(filePath, file_stats)
-          .then(() => {
-            server.once("request", (_request2, response2) => {
-              response2.sendFile(filePath).then(resolve).catch(reject);
-            });
-          })
-          .catch(reject);
+        response.sendFile(filePath, stats).then(resolve, reject);
       });
     });
+    const [response] = await Promise.all([fetch(url, options), sent]);
+    return response;
+  }
 
-    const response = await fetch(url);
+  test(".sendFile() (304 response with `If-Modified-Since`)", async () => {
+    const response = await fetchFile({ method: "GET" }, file_stats);
     const lm = response.headers.get("Last-Modified");
     ok(lm !== null);
     ok(!Number.isNaN(Date.parse(lm)));
@@ -396,30 +393,15 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg);
 
     const headers = { "If-Modified-Since": lm };
-    const response2 = await fetch(url, { headers });
+    const response2 = await fetchFile({ headers });
     deepStrictEqual(response2.status, 304);
 
     const data2 = await response2.text();
     deepStrictEqual(data2, "");
-
-    await serverPromise;
   });
 
   test(".sendFile() (304 response with `If-Modified-Since` HEAD)", async () => {
-    const serverPromise = new Promise<void>((resolve, reject) => {
-      server.once("request", (_request, response) => {
-        response
-          .sendFile(filePath, file_stats)
-          .then(() => {
-            server.once("request", (_request2, response2) => {
-              response2.sendFile(filePath).then(resolve).catch(reject);
-            });
-          })
-          .catch(reject);
-      });
-    });
-
-    const response = await fetch(url, { method: "HEAD" });
+    const response = await fetchFile({ method: "HEAD" }, file_stats);
     const lm = response.headers.get("Last-Modified");
     ok(lm !== null);
     ok(!Number.isNaN(Date.parse(lm)));
@@ -429,13 +411,11 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, "");
 
     const headers = { "If-Modified-Since": lm };
-    const response2 = await fetch(url, { headers });
+    const response2 = await fetchFile({ headers });
     deepStrictEqual(response2.status, 304);
 
     const data2 = await response2.text();
     deepStrictEqual(data2, "");
-
-    await serverPromise;
   });
 
   test(".sendFile() (416 response with invalid `Range`)", async () => {

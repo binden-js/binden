@@ -1,5 +1,5 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-loop-func */
-import { ok, deepStrictEqual } from "node:assert";
+import { ok, deepStrictEqual, strictEqual } from "node:assert";
 import { Server, createServer } from "node:http";
 import fastJSON from "fast-json-stringify";
 import fetch from "node-fetch";
@@ -36,6 +36,13 @@ suite("Context", () => {
           deepStrictEqual(context.response, response);
           deepStrictEqual(typeof context.id, "string");
           deepStrictEqual(context.url, new URL(url));
+
+          context.log.child().info("test");
+
+          const log = { ...context.log };
+          const original = new Context({ request, response, log });
+
+          strictEqual(new Context(original).log, log);
 
           context.done = true;
           ok(context.done);

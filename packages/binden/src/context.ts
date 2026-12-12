@@ -1,6 +1,5 @@
-import { Logger } from "@binden/logger";
-import { BindenError, IBindenErrorOptions } from "./error.js";
-import logger from "./logger.js";
+import { BindenError, type IBindenErrorOptions } from "./error.js";
+import { dummyLogger, type Logger } from "./logger.js";
 
 import type { Readable } from "node:stream";
 import type { BindenRequest } from "./request.js";
@@ -9,6 +8,7 @@ import type { IHeadersValue, BindenResponse } from "./response.js";
 export interface IBaseContext {
   readonly request: BindenRequest;
   readonly response: BindenResponse<BindenRequest>;
+  readonly log?: Logger;
 }
 
 export class Context implements IBaseContext {
@@ -17,12 +17,11 @@ export class Context implements IBaseContext {
   readonly #logger: Logger;
   #done: boolean;
 
-  public constructor({ request, response }: IBaseContext) {
+  public constructor({ request, response, log = dummyLogger }: IBaseContext) {
     this.#request = request;
     this.#response = response;
     this.#done = false;
-    const { id: trace_id } = request;
-    this.#logger = logger.child({ trace_id });
+    this.#logger = log;
   }
 
   public get log(): Logger {

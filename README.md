@@ -10,7 +10,7 @@ This repository builds and releases five packages together with one version.
 | `@binden/compression` | [packages/compression](packages/compression) |
 | `@binden/multipart`   | [packages/multipart](packages/multipart)     |
 
-`4.0.0-rc.2` is the first planned release with the [MIT license](LICENSE)
+`4.0.0-rc.2` was the first release with the [MIT license](LICENSE)
 across all five packages. For an earlier version, see the `LICENSE` file
 in its npm archive.
 
@@ -38,9 +38,14 @@ npm run test:tooling
 The root build runs the workspaces in dependency order. The root test
 command runs package suites sequentially because some use fixed local ports.
 
-To verify the migration snapshot, run `npm run release:check -- --upstream`.
-It checks the imported source, tests, and fixtures against their original Git
-blobs and verifies the MIT license in each workspace.
+On the migration snapshot, `npm run release:check -- --upstream` compares
+imported source, tests, and fixtures with their original Git blobs.
+
+## Logging migration (unreleased)
+
+On this branch, pass your logger to `new Binden({ logger })` to enable logging.
+The deep import `binden/dist/src/logger.js` drops its default logger and
+`serializers` exports. See the [adapter migration guide](packages/logger/README.md#migrating-from-the-pino-based-facade).
 
 ## Release candidates
 

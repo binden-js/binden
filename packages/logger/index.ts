@@ -1,82 +1,93 @@
-import pino, {
-  stdSerializers,
-  Bindings,
-  Logger as PinoLogger,
-  LoggerOptions as PinoLoggerOptions,
-  DestinationStream,
-  LevelWithSilent,
-} from "pino";
-
-export interface LoggerOptions extends PinoLoggerOptions {
-  destination?: DestinationStream;
-  logger?: PinoLogger;
-}
-
-const serializers = {
-  error: stdSerializers.err,
-  request: stdSerializers.req,
-  response: stdSerializers.res,
+const priorities = {
+  silent: 0,
+  fatal: 1,
+  error: 2,
+  warn: 3,
+  info: 4,
+  debug: 5,
+  trace: 6,
 };
 
+export type LogLevel = Exclude<keyof typeof priorities, "silent">;
+export type LogFields = Record<string, unknown>;
+export type LogWriter = (
+  level: LogLevel,
+  message: string,
+  fields: LogFields,
+) => void;
+
+export interface LoggerOptions {
+  level?: LogLevel | "silent";
+  write?: LogWriter;
+  fields?: LogFields;
+}
+
 export class Logger {
-  readonly #logger: PinoLogger;
+  readonly #writer: LogWriter | undefined;
+  readonly #level: LogLevel | "silent";
+  readonly #fields: LogFields;
 
-  public constructor({ logger, destination, ...options }: LoggerOptions = {}) {
-    this.#logger = destination
-      ? pino({ level: Logger.getLevel(), serializers, ...options }, destination)
-      : (logger ?? pino({ level: Logger.getLevel(), serializers, ...options }));
+  public constructor({
+    level = Logger.getLevel(),
+    write,
+    fields = {},
+  }: LoggerOptions = {}) {
+    this.#writer = write;
+    this.#level = level;
+    this.#fields = fields;
   }
 
-  public child(params: Bindings = {}): Logger {
-    return new Logger({ logger: this.#logger.child(params) });
+  public child(fields?: LogFields): Logger {
+    return !this.#writer
+      ? this
+      : new Logger({
+          level: this.#level,
+          write: this.#writer,
+          fields: { ...this.#fields, ...fields },
+        });
   }
 
-  public fatal(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.fatal(extra, message);
+  public fatal(message: string, fields?: LogFields): void {
+    this.#write("fatal", message, fields);
   }
 
-  public error(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.error(extra, message);
+  public error(message: string, fields?: LogFields): void {
+    this.#write("error", message, fields);
   }
 
-  public warn(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.warn(extra, message);
+  public warn(message: string, fields?: LogFields): void {
+    this.#write("warn", message, fields);
   }
 
-  public info(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.info(extra, message);
+  public info(message: string, fields?: LogFields): void {
+    this.#write("info", message, fields);
   }
 
-  public debug(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.debug(extra, message);
+  public debug(message: string, fields?: LogFields): void {
+    this.#write("debug", message, fields);
   }
 
-  public trace(message: string, extra: Record<string, unknown> = {}): void {
-    this.#logger.trace(extra, message);
+  public trace(message: string, fields?: LogFields): void {
+    this.#write("trace", message, fields);
+  }
+
+  #write(level: LogLevel, message: string, fields?: LogFields): void {
+    if (priorities[level] <= priorities[this.#level]) {
+      this.#writer?.(level, message, { ...this.#fields, ...fields });
+    }
   }
 
   public static get ENV_VARIABLE_NAME(): string {
     return "BINDEN_LOG_LEVEL";
   }
 
-  public static getLevel(env_name = this.ENV_VARIABLE_NAME): LevelWithSilent {
-    const {
-      env: { [env_name]: LEVEL },
-    } = process;
-
-    const level = LEVEL?.trim().toLowerCase();
-
-    switch (level) {
-      case "trace":
-      case "debug":
-      case "info":
-      case "warn":
-      case "error":
-      case "fatal":
-        return level;
-      default:
-        return "silent";
-    }
+  public static getLevel(
+    env_name = this.ENV_VARIABLE_NAME,
+  ): LogLevel | "silent" {
+    const level = process.env[env_name]?.trim().toLowerCase();
+    return level && Object.hasOwn(priorities, level)
+      ? (level as LogLevel | "silent")
+      : "silent";
   }
 }
 
