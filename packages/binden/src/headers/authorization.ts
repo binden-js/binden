@@ -1,14 +1,21 @@
-export type IAuthenticationType =
-  | "AWS4-HMAC-SHA256"
-  | "Basic"
-  | "Bearer"
-  | "Digest"
-  | "HOBA"
-  | "Mutual"
-  | "OAuth"
-  | "SCRAM-SHA-1"
-  | "SCRAM-SHA-256"
-  | "vapid";
+const schemes = [
+  "AWS4-HMAC-SHA256",
+  "Basic",
+  "Bearer",
+  "Digest",
+  "HOBA",
+  "Mutual",
+  "OAuth",
+  "SCRAM-SHA-1",
+  "SCRAM-SHA-256",
+  "vapid",
+] as const;
+
+export type IAuthenticationType = (typeof schemes)[number];
+
+const canonicalSchemes = new Map(
+  schemes.map((scheme) => [scheme.toLowerCase(), scheme] as const),
+);
 
 export interface IAuthorization {
   type: IAuthenticationType;
@@ -45,30 +52,18 @@ export class Authorization implements IAuthorization {
 
     const value = input.trim();
     const index = value.indexOf(" ");
-    const type = index === -1 ? value : value.slice(0, index);
-    const credentials = index === -1 ? "" : value.slice(index + 1).trimStart();
+    const scheme = index === -1 ? value : value.slice(0, index);
+    const type = canonicalSchemes.get(scheme.toLowerCase());
+    if (!type) {
+      return null;
+    }
 
-    return Authorization.isValidType(type)
-      ? new Authorization({ type, credentials })
-      : null;
+    const credentials = index === -1 ? "" : value.slice(index + 1).trimStart();
+    return new Authorization({ type, credentials });
   }
 
   public static isValidType(input?: string): input is IAuthenticationType {
-    switch (input) {
-      case "Basic":
-      case "Bearer":
-      case "Digest":
-      case "HOBA":
-      case "Mutual":
-      case "OAuth":
-      case "SCRAM-SHA-1":
-      case "SCRAM-SHA-256":
-      case "vapid":
-      case "AWS4-HMAC-SHA256":
-        return true;
-      default:
-        return false;
-    }
+    return schemes.some((scheme) => scheme === input);
   }
 }
 

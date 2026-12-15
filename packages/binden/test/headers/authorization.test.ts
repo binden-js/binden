@@ -23,7 +23,10 @@ suite("Authorization", () => {
   test("Authorization.fromString()", () => {
     deepStrictEqual(Authorization.fromString(), null);
     deepStrictEqual(Authorization.fromString(""), null);
-    deepStrictEqual(Authorization.fromString("invalittype"), null);
+    deepStrictEqual(Authorization.fromString("Unknown"), null);
+    deepStrictEqual(Authorization.fromString("Unknown token"), null);
+    deepStrictEqual(Authorization.isValidType("Unknown"), false);
+    deepStrictEqual(Authorization.isValidType(), false);
     const input = "Bearer credentials";
     const parsed = Authorization.fromString(input);
     ok(parsed);
@@ -31,6 +34,38 @@ suite("Authorization", () => {
     deepStrictEqual(parsed.credentials, "credentials");
     deepStrictEqual(parsed.toString(), input);
   });
+
+  for (const type of [
+    "AWS4-HMAC-SHA256",
+    "Basic",
+    "Bearer",
+    "Digest",
+    "HOBA",
+    "Mutual",
+    "OAuth",
+    "SCRAM-SHA-1",
+    "SCRAM-SHA-256",
+    "vapid",
+  ]) {
+    test(`Authorization.fromString() parses ${type} case-insensitively`, () => {
+      const credentials = "AbC.dEf==";
+      const mixed =
+        type.slice(0, 1).toLowerCase() + type.slice(1).toUpperCase();
+      for (const scheme of [
+        type,
+        type.toLowerCase(),
+        type.toUpperCase(),
+        mixed,
+      ]) {
+        const parsed = Authorization.fromString(`${scheme} ${credentials}`);
+        ok(parsed, scheme);
+        deepStrictEqual(parsed.type, type);
+        deepStrictEqual(parsed.credentials, credentials);
+        deepStrictEqual(parsed.toString(), `${type} ${credentials}`);
+        deepStrictEqual(Authorization.isValidType(scheme), scheme === type);
+      }
+    });
+  }
 
   test("Authorization.fromString() preserves all Digest parameters", () => {
     const credentials = 'username="Jane Doe",  realm="example", nonce="abc=="';
