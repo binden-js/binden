@@ -114,7 +114,14 @@ export class Cookie implements ICookie {
     const output: Cookie[] = [];
 
     for (const cookie of cookies) {
-      const [key, rawValue = ""] = cookie.split("=", 2).map((a) => a.trim());
+      const index = cookie.indexOf("=");
+
+      if (index === -1) {
+        continue;
+      }
+
+      const key = cookie.slice(0, index).trim();
+      const rawValue = cookie.slice(index + 1).trim();
 
       const value =
         rawValue.startsWith(`"`) && rawValue.endsWith(`"`)
