@@ -1,9 +1,10 @@
 import { deepStrictEqual, ok } from "node:assert";
+import { describe, it } from "node:test";
 
 import { Authorization } from "../../index.js";
 
-suite("Authorization", () => {
-  test("constructor", () => {
+describe("Authorization", () => {
+  it("constructor", () => {
     const type = "Bearer";
     const credentials = "credentials";
     const authorization = new Authorization({ type, credentials });
@@ -12,7 +13,7 @@ suite("Authorization", () => {
     deepStrictEqual(authorization.toString(), `${type} ${credentials}`);
   });
 
-  test("constructor (no `credentials`)", () => {
+  it("constructor (no `credentials`)", () => {
     const type = "AWS4-HMAC-SHA256";
     const authorization = new Authorization({ type });
     deepStrictEqual(authorization.type, type);
@@ -20,7 +21,7 @@ suite("Authorization", () => {
     deepStrictEqual(authorization.toString(), type);
   });
 
-  test("Authorization.fromString()", () => {
+  it("Authorization.fromString()", () => {
     deepStrictEqual(Authorization.fromString(), null);
     deepStrictEqual(Authorization.fromString(""), null);
     deepStrictEqual(Authorization.fromString("Unknown"), null);
@@ -47,7 +48,7 @@ suite("Authorization", () => {
     "SCRAM-SHA-256",
     "vapid",
   ]) {
-    test(`Authorization.fromString() parses ${type} case-insensitively`, () => {
+    it(`Authorization.fromString() parses ${type} case-insensitively`, () => {
       const credentials = "AbC.dEf==";
       const mixed =
         type.slice(0, 1).toLowerCase() + type.slice(1).toUpperCase();
@@ -67,7 +68,7 @@ suite("Authorization", () => {
     });
   }
 
-  test("Authorization.fromString() preserves all Digest parameters", () => {
+  it("Authorization.fromString() preserves all Digest parameters", () => {
     const credentials = 'username="Jane Doe",  realm="example", nonce="abc=="';
     const input = `Digest ${credentials}`;
     const parsed = Authorization.fromString(input);
@@ -77,7 +78,7 @@ suite("Authorization", () => {
     deepStrictEqual(parsed.toString(), input);
   });
 
-  test("Authorization.fromString() skips extra spaces after Bearer", () => {
+  it("Authorization.fromString() skips extra spaces after Bearer", () => {
     const parsed = Authorization.fromString("Bearer   token==");
     ok(parsed);
     deepStrictEqual(parsed.type, "Bearer");

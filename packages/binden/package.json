@@ -15,7 +15,7 @@
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
-    "test": "mocha",
+    "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\"",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {
@@ -41,16 +41,13 @@
   "homepage": "https://github.com/binden-js/binden#readme",
   "devDependencies": {
     "@binden/tsconfig": "2.0.0",
-    "@types/mocha": "10.0.7",
     "@types/node": "22.5.0",
     "@types/sinon": "17.0.3",
     "c8": "11.0.0",
     "fast-json-stringify": "7.0.1",
-    "mocha": "11.0.1",
     "node-fetch": "3.3.2",
     "prettier": "3.8.4",
     "sinon": "19.0.2",
-    "ts-node": "10.9.2",
     "typedoc": "0.28.19",
     "typescript": "5.5.4"
   },

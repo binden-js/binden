@@ -14,7 +14,7 @@
     "docs:build": "typedoc",
     "postdocs:build": "prettier -c -w ./docs",
     "prebuild": "node ../../scripts/clean.mjs",
-    "test": "node --import tsx --test test/logger.test.ts"
+    "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\""
   },
   "repository": {
     "type": "git",
@@ -37,7 +37,6 @@
     "@binden/tsconfig": "2.0.0",
     "@types/node": "20.19.43",
     "prettier": "3.8.4",
-    "tsx": "4.22.5",
     "typedoc": "0.28.20",
     "typescript": "5.5.2"
   },

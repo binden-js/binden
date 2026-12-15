@@ -1,5 +1,6 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepStrictEqual, ok } from "node:assert";
+import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
@@ -54,9 +55,6 @@ function inflate(data: InputType): Promise<Buffer> {
   });
 }
 
-const port = 8080;
-const url = new URL(`http://localhost:${port}`);
-
 class TestMiddleware extends Middleware {
   readonly #data: Buffer | string | undefined;
   public constructor(data?: Buffer | string) {
@@ -72,12 +70,21 @@ class TestMiddleware extends Middleware {
 describe("Compression", () => {
   let app: Binden;
   let server: Server;
+  let url: URL;
 
   beforeEach(async () => {
-    await new Promise<void>((resolve) => {
-      app = new Binden();
-      server = app.createServer().listen(port, resolve);
-    });
+    app = new Binden();
+    server = app.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    ok(address && typeof address !== "string");
+    url = new URL(`http://127.0.0.1:${address.port}`);
+  });
+
+  afterEach(async () => {
+    const closed = server[Symbol.asyncDispose]();
+    server.closeAllConnections();
+    await closed;
   });
 
   it("constructor (with default options)", async () => {
@@ -284,20 +291,5 @@ describe("Compression", () => {
     const actual = (await inflate(br)).toString();
 
     deepStrictEqual(actual, expected);
-  });
-
-  afterEach(async () => {
-    await new Promise<void>((resolve, reject) => {
-      server.closeIdleConnections();
-      setTimeout(() => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      }, 5);
-    });
   });
 });
