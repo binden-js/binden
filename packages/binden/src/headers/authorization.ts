@@ -43,7 +43,10 @@ export class Authorization implements IAuthorization {
       return null;
     }
 
-    const [type, credentials = ""] = input.trim().split(" ");
+    const value = input.trim();
+    const index = value.indexOf(" ");
+    const type = index === -1 ? value : value.slice(0, index);
+    const credentials = index === -1 ? "" : value.slice(index + 1).trimStart();
 
     return Authorization.isValidType(type)
       ? new Authorization({ type, credentials })
