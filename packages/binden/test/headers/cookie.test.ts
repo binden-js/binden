@@ -123,6 +123,22 @@ suite("Cookie", () => {
     deepStrictEqual(cookie.toString(), `${key}=${value}; Secure; SameSite=Lax`);
   });
 
+  test(".fromString() preserves equals signs in cookie values", () => {
+    const cookies = Cookie.fromString(
+      'id=YQ==; token=a=b=c; quoted="a=b"; key=value',
+    );
+
+    deepStrictEqual(
+      cookies.map(({ key, value }) => [key, value]),
+      [
+        ["id", "YQ=="],
+        ["token", "a=b=c"],
+        ["quoted", "a=b"],
+        ["key", "value"],
+      ],
+    );
+  });
+
   test(".fromString()", () => {
     deepStrictEqual(Cookie.fromString(), []);
     deepStrictEqual(Cookie.fromString("a="), []);
