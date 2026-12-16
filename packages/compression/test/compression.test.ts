@@ -3,12 +3,8 @@ import { deepStrictEqual, ok } from "node:assert";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-  type InputType,
-  brotliDecompress as brotliDecompressAsync,
-  gunzip as gunzipAsync,
-  inflate as inflateAsync,
-} from "node:zlib";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
 
 import { Binden, Context, Middleware } from "binden";
 import { request } from "undici";
@@ -19,41 +15,9 @@ import {
   type IComressFormats,
 } from "../index.js";
 
-function brotliDecompress(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    brotliDecompressAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function gunzip(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    gunzipAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function inflate(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    inflateAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
+const brotliDecompress = promisify(zlib.brotliDecompress);
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
 
 class TestMiddleware extends Middleware {
   readonly #data: Buffer | string | undefined;

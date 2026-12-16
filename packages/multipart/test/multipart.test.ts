@@ -212,7 +212,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `fields` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `fields` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     body.append("k1", "v1");
     body.append("k2", "v2");
@@ -246,7 +246,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `files` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `files` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
       type: "application/octet-stream",
@@ -295,7 +295,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `fileSize` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `fileSize` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
       type: "application/octet-stream",
@@ -355,7 +355,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `parts` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `parts` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file = new File(["123"], "file.txt", {
       type: "plain/txt",

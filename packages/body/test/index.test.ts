@@ -3,53 +3,17 @@ import { deepEqual, ok, fail, throws } from "node:assert/strict";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-  brotliCompress as brotliCompressAsync,
-  gzip as gzipAsync,
-  deflate as deflateAsync,
-  type InputType,
-} from "node:zlib";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
 import { Ajv as AJV, type JTDDataType } from "ajv/dist/jtd.js";
 import { Agent, errors, request } from "undici";
 import { Binden, Context, ct_text, ct_json, ct_form } from "binden";
 
 import { BodyParser, type IParse } from "../index.js";
 
-function brotliCompress(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    brotliCompressAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function gzip(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    gzipAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function deflate(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    deflateAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
+const brotliCompress = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
+const deflate = promisify(zlib.deflate);
 
 describe("BodyParser", () => {
   let app: Binden;
@@ -174,24 +138,33 @@ describe("BodyParser", () => {
       },
       additionalProperties: false,
     };
-    const parse: IParse<JTDDataType<typeof schema>> =
-      ajv.compileParser<JTDDataType<typeof schema>>(schema);
-    const body_parser = new BodyParser({ parse });
+    const parse = ajv.compileParser<JTDDataType<typeof schema>>(schema);
+    const inputs: string[] = [];
+    const bodies: unknown[] = [];
+    app.use(
+      new BodyParser({
+        parse(input) {
+          inputs.push(input);
+          return parse(input);
+        },
+      }),
+      (context) => {
+        bodies.push(context.request.body);
+        return context.send();
+      },
+    );
 
-    const expected = { username: "someusername", password: "somepassword" };
-    const assert = (ct: Context): Promise<void> => {
-      deepEqual(ct.request.body, expected);
-      return ct.send();
-    };
-
-    app.use(body_parser, assert);
-
+    const valid = { username: "someusername", password: "somepassword" };
+    const invalid = { username: "someusername" };
     const headers = { "Content-Type": ct_json };
-    const body = JSON.stringify(expected);
-    const response = await request(url, { method: "POST", body, headers });
-    ok(response.statusCode === 200);
-    const text = await response.body.text();
-    deepEqual(text, "");
+    const requests = [JSON.stringify(valid), JSON.stringify(invalid)];
+    for (const body of requests) {
+      const response = await request(url, { method: "POST", body, headers });
+      deepEqual(response.statusCode, 200);
+      deepEqual(await response.body.text(), "");
+    }
+    deepEqual(inputs, requests);
+    deepEqual(bodies, [valid, undefined]);
   });
 
   it("JSON (invalid)", async () => {

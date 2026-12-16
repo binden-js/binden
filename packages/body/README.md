@@ -4,7 +4,7 @@
 
 - `application/json`
 - `application/x-www-form-urlencoded`
-- `plain/text`
+- `text/plain`
 
 and any combination of the following [encodings](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Encoding)
 
@@ -22,42 +22,47 @@ npm install @binden/body
 ## Usage
 
 ```typescript
-import BodyParser from "@binden/body";
+import { Binden, Router } from "binden";
+import bodyParser from "@binden/body";
 
-class MyMiddleware extends Middleware {
-  public run(context: Context): void {
-    const { body } = context.request;
-    context.log.info("Body has been parsed (or not)", { body });
-  }
-}
-
-app.use("/deposit", new Router().post(BodyParser, new MyMiddleware()));
+const app = new Binden();
+app.use(
+  "/deposit",
+  new Router().post(bodyParser, (context) => {
+    if (context.request.body === undefined) return context.status(400).send();
+    return context.status(204).send();
+  }),
+);
+app.createServer().listen(3000);
 ```
 
 ### Custom `parse` function
 
+Install `ajv` to use this example. Its JTD parser returns `undefined` when
+the input does not match the schema. The route handles that result explicitly.
+
 ```typescript
-import { Binden } from "binden";
-import AJV, { JTDDataType } from "ajv/dist/jtd.js";
-import BodyParser from "@binden/body";
-const ajv = new AJV();
+import { Binden, Router } from "binden";
+import { Ajv, type JTDDataType } from "ajv/dist/jtd.js";
+import { BodyParser } from "@binden/body";
+
 const schema = {
   properties: { username: { type: "string" }, password: { type: "string" } },
   additionalProperties: false,
-};
-const parse = ajv.compileParser<JTDDataType<typeof schema>>(schema);
-const body_parser = new BodyParser({ parse });
-const echo = (context) => {
-  const { body } = context.request;
-  context.log.info("Body has been parsed (or not)", { body });
-  return context.json(body);
-};
-new Binden()
-  .use("/login", new Router().post(BodyParser, echo))
-  .createServer()
-  .listen(port, () => {
-    console.log(`Server is listening on the port ${port}`);
-  });
+} as const;
+const parse = new Ajv().compileParser<JTDDataType<typeof schema>>(schema);
+const parser = new BodyParser({ parse });
+const app = new Binden();
+app.use(
+  "/login",
+  new Router().post(parser, (context) => {
+    if (context.request.content_type?.type !== "application/json")
+      return context.status(415).send();
+    if (context.request.body === undefined) return context.status(400).send();
+    return context.text("Valid login data");
+  }),
+);
+app.createServer().listen(3000);
 ```
 
 ### Test

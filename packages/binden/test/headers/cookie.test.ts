@@ -140,6 +140,17 @@ describe("Cookie", () => {
     );
   });
 
+  it(".fromString() skips a cookie without an equals sign", () => {
+    const cookies = Cookie.fromString("a=1; invalid; b=2");
+    deepStrictEqual(
+      cookies.map(({ key, value }) => [key, value]),
+      [
+        ["a", "1"],
+        ["b", "2"],
+      ],
+    );
+  });
+
   it(".fromString()", () => {
     deepStrictEqual(Cookie.fromString(), []);
     deepStrictEqual(Cookie.fromString("a="), []);
