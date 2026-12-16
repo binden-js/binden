@@ -81,11 +81,11 @@ const archives = paths.map((path) => {
   }
   const { main, types } = read(join(path, "package.json"));
   const preview = previews.find((item) => item.name === name);
+  if (preview?.integrity !== integrity) {
+    throw new Error(`Workspace archive differs for ${name}`);
+  }
   for (const entry of [main, types]) {
     const member = entry.replace(/^\.\//u, "");
-    if (!preview?.files.some((file) => file.path === member)) {
-      throw new Error(`Missing ${entry} in npm pack -w ${name}`);
-    }
     if (!files.some((file) => file.path === member)) {
       throw new Error(`Missing ${entry} in ${name}`);
     }
