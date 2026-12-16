@@ -283,7 +283,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 200);
   });
 
-  it("Replies with 415 error when FormData reaches the `fileSize` limit (by default)", async () => {
+  it("Replies with 415 error when FormData exceeds the `fileSize` limit (by default)", async () => {
     const body = new FormData();
     body.append("file1", new File([Buffer.allocUnsafe(50)], "file1.txt"));
     body.append("file2", new File([Buffer.allocUnsafe(150)], "file2.txt"));
@@ -473,6 +473,40 @@ describe("Multipart", () => {
       ok(observed);
       deepEqual(observed.request.body, undefined);
       deepEqual(calls, 0);
+    });
+  }
+
+  for (const [fileSize, value, throw_limits, status] of [
+    [3, "ab", true, 200],
+    [3, "abc", true, 200],
+    [3, "abcd", true, 415],
+    [0, "", true, 200],
+    [0, "a", true, 415],
+    [3, "аб", false, 200],
+    [0, "a", false, 200],
+  ] as const) {
+    it(`limits files to ${fileSize} bytes (received ${Buffer.byteLength(value)}, strict=${throw_limits})`, async () => {
+      app.use(
+        new Multipart({
+          config: { limits: Object.freeze({ fileSize }) },
+          throw_limits,
+        }),
+        async (ct: Context) => {
+          ok(ct.request.body instanceof FormData);
+          const file = ct.request.body.get("file");
+          ok(file instanceof File);
+          await ct.send(Buffer.from(await file.arrayBuffer()));
+        },
+      );
+      const body = new FormData();
+      body.append("file", new File([value], "sample.txt"));
+      const result = await fetch(url, { method: "POST", body });
+      deepEqual(result.status, status);
+      if (status === 200)
+        deepEqual(
+          Buffer.from(await result.arrayBuffer()),
+          Buffer.from(value).subarray(0, fileSize),
+        );
     });
   }
 });

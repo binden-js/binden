@@ -30,6 +30,7 @@ export class Multipart extends Middleware {
           limits: {
             ...config.limits,
             fieldSize: (config.limits?.fieldSize ?? 1024 * 1024) + 1,
+            fileSize: (config.limits?.fileSize ?? Infinity) + 1,
           },
         }
       : config;
