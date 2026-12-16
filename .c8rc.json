@@ -1,0 +1,5 @@
+{
+  "all": true,
+  "include": ["index.ts", "src/**/*.ts"],
+  "reporter": ["text", "lcov"]
+}

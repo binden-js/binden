@@ -17,9 +17,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "coverage": "c8 npm test",
+    "coverage": "c8 --config ../../.c8rc.json npm test",
     "docs:build": "typedoc",
-    "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
     "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\"",
     "prebuild": "node ../../scripts/clean.mjs"
@@ -47,7 +46,6 @@
   "homepage": "https://github.com/binden-js/binden#readme",
   "devDependencies": {
     "@types/sinon": "17.0.3",
-    "c8": "11.0.0",
     "fast-json-stringify": "7.0.1",
     "node-fetch": "3.3.2",
     "sinon": "19.0.2"
