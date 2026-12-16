@@ -7,7 +7,13 @@ import {
   ServerResponse,
   STATUS_CODES,
 } from "node:http";
-import { pipeline, Readable, type Transform, Writable } from "node:stream";
+import {
+  finished,
+  pipeline,
+  Readable,
+  type Transform,
+  Writable,
+} from "node:stream";
 import { pathToFileURL } from "node:url";
 import { BindenError } from "./error.js";
 import ContentRange from "./headers/content-range.js";
@@ -33,6 +39,14 @@ interface Encoding {
   allows: (coding: string) => boolean;
   format: string | null;
   create: () => Transform;
+}
+
+function dispose(source: Readable): void {
+  if (source.destroyed) return;
+  // A custom _destroy or an in-flight file open can still report an error.
+  const ignore = (): void => {};
+  source.once("error", ignore).once("close", () => source.off("error", ignore));
+  source.destroy();
 }
 
 function checkChunk(chunk: unknown, encoding: unknown): void {
@@ -143,12 +157,14 @@ export class BindenResponse<
       },
     });
     const close = (): void => {
-      input.destroy();
+      if (!this.writableFinished) output.destroy();
     };
     this.once("close", close);
-    input.on("drain", () => this.emit("drain"));
+    const drain = () => this.emit("drain");
+    input.on("drain", drain);
     pipeline([...streams, output], (error) => {
       this.off("close", close);
+      input.off("drain", drain);
       if (error) this.destroy(error);
     });
   }
@@ -209,14 +225,20 @@ export class BindenResponse<
       checkChunk(chunk, encoding);
       this.flushHeaders();
     }
-    const args: [unknown, BufferEncoding, typeof callback] = [
-      chunk,
-      encoding as BufferEncoding,
-      callback,
-    ];
-    return this.#input ? this.#input.write(...args) : super.write(...args);
+    if (!this.#input)
+      return super.write(chunk, encoding as BufferEncoding, callback);
+    return typeof encoding === "function"
+      ? this.#input.write(chunk, encoding)
+      : this.#input.write(chunk, encoding as BufferEncoding, callback);
   }
 
+  public override end(callback?: () => void): this;
+  public override end(chunk: unknown, callback?: () => void): this;
+  public override end(
+    chunk: unknown,
+    encoding: BufferEncoding,
+    callback?: () => void,
+  ): this;
   public override end(
     chunk?: unknown,
     encoding?: BufferEncoding | (() => void),
@@ -255,47 +277,89 @@ export class BindenResponse<
     data?: Buffer | Readable | bigint | number | string,
     encoding?: BufferEncoding,
   ): Promise<void> {
-    if (this.writableEnded) {
-      return Promise.resolve();
+    const source = data instanceof Readable ? data : undefined;
+    if (this.writableFinished || this.destroyed) {
+      if (source) dispose(source);
+      return this.writableFinished
+        ? Promise.resolve()
+        : Promise.reject(new Error("Response closed"));
     }
-
-    if (typeof data === "undefined" || data === "") {
-      return new Promise<void>((resolve) => {
-        this.end(resolve);
-      });
-    } else if (data instanceof Readable) {
-      if (this.#encodings && !this.headersSent) {
+    return new Promise<void>((resolve, reject) => {
+      let stop: (() => void) | undefined;
+      const finish = (): void => {
+        cleanup();
+        resolve();
+      };
+      const fail = (error: Error): void => {
+        cleanup();
+        if (source) dispose(source);
+        reject(error);
+      };
+      const close = (): void =>
+        fail(new Error("Response closed before finish"));
+      const cleanup = (): void => {
+        this.off("finish", finish).off("error", fail).off("close", close);
+        source?.off("readable", start);
+        source?.unpipe(this.#input ?? this);
+        stop?.();
+      };
+      const start = (): void => {
         try {
-          this.#select(this.statusCode);
+          // Wait for data before committing, so an open/read failure can still
+          // become an HTTP error. Pipe straight to the stream that owns drain.
+          if (this.#encodings && !this.headersSent && source!.readableLength) {
+            this.flushHeaders();
+          }
+          source!.pipe(this.#input ?? this);
         } catch (error) {
-          data.destroy();
-          return Promise.reject(error);
+          fail(error as Error);
         }
+      };
+
+      this.once("finish", finish).once("error", fail).once("close", close);
+      if (this.writableEnded || this.#input?.writableEnded) {
+        if (source) dispose(source);
+        return;
       }
-      return new Promise<void>((resolve, reject) => {
-        data.once("error", reject).once("end", resolve).pipe(this);
-      });
-    }
+      if (source) {
+        if (
+          this.req.method === "HEAD" ||
+          this.statusCode === 204 ||
+          this.statusCode === 304
+        ) {
+          dispose(source);
+          this.end();
+          return;
+        }
+        stop = finished(source, { writable: false }, (error) => {
+          if (error) fail(error);
+        });
+        if (
+          this.#encodings &&
+          !this.headersSent &&
+          !source.readableLength &&
+          !source.readableEnded
+        ) {
+          source.once("readable", start);
+        } else start();
+        return;
+      }
 
-    if (
-      !this.headersSent &&
-      typeof this.getHeader("Content-Type") === "undefined"
-    ) {
-      this.setHeader("Content-Type", ct_text);
-    }
-
-    if (typeof data === "string" && encoding) {
-      return new Promise<void>((resolve) => {
-        this.end(data, encoding, resolve);
-      });
-    } else if (data instanceof Buffer || typeof data === "string") {
-      return new Promise<void>((resolve) => {
-        this.end(data, resolve);
-      });
-    }
-
-    return new Promise<void>((resolve) => {
-      this.end(data.toString(), resolve);
+      try {
+        if (data === undefined || data === "") this.end();
+        else {
+          if (!this.headersSent && !this.hasHeader("Content-Type"))
+            this.setHeader("Content-Type", ct_text);
+          this.end(
+            typeof data === "string" || Buffer.isBuffer(data)
+              ? data
+              : data.toString(),
+            encoding as BufferEncoding,
+          );
+        }
+      } catch (error) {
+        fail(error as Error);
+      }
     });
   }
 
@@ -356,6 +420,8 @@ export class BindenResponse<
     if ((method === "GET" || method === "HEAD") && ims && ims.date >= lm) {
       return this.status(304).send();
     }
+
+    if (method === "HEAD") return this.setHeader("Content-Length", size).send();
 
     const range =
       this.req instanceof BindenRequest

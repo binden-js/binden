@@ -6,6 +6,8 @@ import { writeFile, rm, mkdtemp, stat } from "node:fs/promises";
 import { type IncomingMessage, type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable, PassThrough, Transform } from "node:stream";
+import { registerEncoding, resetEncoding } from "../src/response.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import fastJSON from "fast-json-stringify";
@@ -50,6 +52,132 @@ describe("BindenResponse", () => {
     } finally {
       if (dirPath) await rm(dirPath, { recursive: true, force: true });
     }
+  });
+
+  it("forwards encoder backpressure and completes end callbacks on HTTP finish", async () => {
+    const result = Promise.withResolvers<boolean>();
+    const bytes = Buffer.alloc(256 * 1024, 65);
+    server.once("request", (_req, res) => {
+      res[registerEncoding]({
+        format: "test",
+        allows: () => true,
+        create: () =>
+          new Transform({
+            highWaterMark: 1024,
+            transform(chunk, _encoding, callback) {
+              setImmediate(callback, null, chunk);
+            },
+          }),
+      });
+      res.writeHead(200, ["Vary", "Origin"]);
+      const accepted = res.write(bytes);
+      const end = () =>
+        res.end("tail", () =>
+          result.resolve(!accepted && res.writableFinished),
+        );
+      if (accepted) end();
+      else res.once("drain", end);
+    });
+    const response = await fetch(url, { compress: false });
+    deepStrictEqual(response.headers.get("vary"), "Origin, Accept-Encoding");
+    deepStrictEqual(response.headers.get("content-encoding"), "test");
+    deepStrictEqual(
+      Buffer.from(await response.arrayBuffer()),
+      Buffer.concat([bytes, Buffer.from("tail")]),
+    );
+    ok(await result.promise);
+  });
+
+  it("rejects a premature source close before committing headers", async () => {
+    const done = Promise.withResolvers<void>();
+    server.once("request", (_req, res) => {
+      const source = new Readable({
+        read() {
+          this.destroy();
+        },
+      });
+      res[registerEncoding]({
+        format: "test",
+        allows: () => true,
+        create: () => new PassThrough(),
+      });
+      rejects(res.send(source), { code: "ERR_STREAM_PREMATURE_CLOSE" }).then(
+        () => {
+          res.status(500).end();
+          done.resolve();
+        },
+        done.reject,
+      );
+    });
+    const response = await fetch(url);
+    deepStrictEqual(response.status, 500);
+    await done.promise;
+  });
+
+  it("rejects send when the client disconnects while waiting for the source", async () => {
+    const done = Promise.withResolvers<void>();
+    const source = new PassThrough();
+    server.once("request", (_req, res) => {
+      res[registerEncoding]({
+        format: "test",
+        allows: () => true,
+        create: () => new PassThrough(),
+      });
+      rejects(res.send(source), /before finish/).then(
+        done.resolve,
+        done.reject,
+      );
+      res.destroy();
+    });
+    await rejects(fetch(url));
+    await done.promise;
+    ok(source.destroyed);
+  });
+
+  it("rejects an unavailable representation before streaming", async () => {
+    const done = Promise.withResolvers<void>();
+    server.once("request", (_req, res) => {
+      res[registerEncoding]({
+        format: null,
+        allows: () => false,
+        create: () => new PassThrough(),
+      });
+      rejects(res.send(Readable.from(["item"])), { status: 406 }).then(() => {
+        res[resetEncoding]();
+        res.status(406).end();
+        done.resolve();
+      }, done.reject);
+    });
+    const response = await fetch(url);
+    deepStrictEqual(response.status, 406);
+    await done.promise;
+  });
+
+  it("delivers data through the registered stream on a scalar send", async () => {
+    server.once("request", (_req, res) => {
+      res[registerEncoding]({
+        format: "test",
+        allows: () => true,
+        create: () => new PassThrough(),
+      });
+      res.write("begin", () => res.end("tail", "utf8"));
+    });
+    const response = await fetch(url, { compress: false });
+    deepStrictEqual(await response.text(), "begintail");
+  });
+  it("disposes skipped sources even when destroy reports an error", async () => {
+    const source = new Readable({
+      read() {},
+      destroy(_error, done) {
+        done(new Error("late failure"));
+      },
+    });
+    server.once("request", (_req, res) => {
+      void res.status(204).send(source);
+    });
+    const response = await fetch(url);
+    deepStrictEqual(response.status, 204);
+    ok(source.destroyed);
   });
 
   it("ServerResponse", async () => {
