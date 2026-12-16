@@ -142,17 +142,14 @@ export function mergeParents(sha) {
   return git(["show", "-s", "--format=%P", sha]).split(" ");
 }
 
-async function main() {
-  const env = process.env;
-  const sha = git(["rev-parse", "HEAD"]);
-  const base = env.BINDEN_NEXT_BASE;
-  if (
-    !isSha(base) ||
-    !env.GH_TOKEN ||
-    env.GITHUB_REPOSITORY !== "binden-js/binden"
-  )
-    throw new Error("Expected the Binden next workflow and its starting SHA");
-  const event = read(env.GITHUB_EVENT_PATH);
+export function rehearsalBase(
+  env,
+  event,
+  sha,
+  next,
+  checkAncestor = (ancestor, head) =>
+    git(["merge-base", "--is-ancestor", ancestor, head]),
+) {
   const onPush = env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === nextRef;
   const stacked = event.pull_request?.base?.ref?.startsWith("codex/");
   const onPR =
@@ -161,7 +158,6 @@ async function main() {
   if (!onPR && !onPush)
     throw new Error("Expected a push or pull request for next");
 
-  const next = remoteNext();
   // A stacked PR rehearses the RC against next, not its unmerged parent.
   const previousSha = onPush
     ? event.before
@@ -175,7 +171,22 @@ async function main() {
     throw new Error(
       "The checkout or next base moved. Re-run against the updated branch",
     );
-  if (onPR && stacked) git(["merge-base", "--is-ancestor", next, sha]);
+  if (onPR && stacked) checkAncestor(next, sha);
+  return { onPush, previousSha };
+}
+
+async function main() {
+  const env = process.env;
+  const sha = git(["rev-parse", "HEAD"]);
+  const base = env.BINDEN_NEXT_BASE;
+  if (
+    !isSha(base) ||
+    !env.GH_TOKEN ||
+    env.GITHUB_REPOSITORY !== "binden-js/binden"
+  )
+    throw new Error("Expected the Binden next workflow and its starting SHA");
+  const event = read(env.GITHUB_EVENT_PATH);
+  const { onPush, previousSha } = rehearsalBase(env, event, sha, remoteNext());
   const pullRequest = onPush
     ? await githubMerge(
         env.GITHUB_EVENT_NAME,
