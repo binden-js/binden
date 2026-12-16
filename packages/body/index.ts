@@ -10,7 +10,7 @@ import {
   ct_form,
 } from "binden";
 
-import type { Duplex, Readable } from "stream";
+import type { Readable } from "stream";
 
 export type IBodyContentType = typeof ct_form | typeof ct_json | typeof ct_text;
 
@@ -47,7 +47,7 @@ export class BodyParser<T = unknown> extends Middleware {
       return;
     }
 
-    const { content_type, content_encoding } = request;
+    const { content_type } = request;
 
     const type = content_type?.type ?? null;
 
@@ -56,31 +56,26 @@ export class BodyParser<T = unknown> extends Middleware {
       return;
     }
 
-    const streams: [string, Duplex][] = [];
-
-    for (const { encoding } of content_encoding) {
-      if (encoding === "gzip" || encoding === "x-gzip") {
-        streams.push([encoding, createGunzip()]);
-      } else if (encoding === "deflate") {
-        streams.push([encoding, createInflate()]);
-      } else if (encoding === "br") {
-        streams.push([encoding, createBrotliDecompress()]);
-      } else {
-        log.debug("Unsupported encoding", { encoding });
-        throw new BindenError(415);
-      }
-    }
+    const decoders = request.content_encoding.map(({ encoding }) => {
+      if (encoding === "gzip" || encoding === "x-gzip")
+        return [encoding, createGunzip] as const;
+      if (encoding === "deflate") return [encoding, createInflate] as const;
+      if (encoding === "br") return [encoding, createBrotliDecompress] as const;
+      log.debug("Unsupported encoding", { encoding });
+      throw new BindenError(415);
+    });
 
     const body = await new Promise<string>((resolve, reject) => {
       let { request: stream } = context as { request: Readable };
 
-      for (const [encoding, decompresser] of streams) {
-        decompresser.once("error", (error) => {
+      for (const [encoding, createDecoder] of decoders) {
+        const decoder = createDecoder();
+        decoder.once("error", (error) => {
           log.debug("Decoding failed", { error, encoding });
           reject(new BindenError(415, { cause: error }));
         });
-        stream.pipe(decompresser);
-        stream = decompresser;
+        stream.pipe(decoder);
+        stream = decoder;
       }
 
       const chunks: Buffer[] = [];

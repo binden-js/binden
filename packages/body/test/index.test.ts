@@ -245,7 +245,10 @@ describe("BodyParser", () => {
 
     app.use(new BodyParser(), assert);
 
-    const headers = { "Content-Type": "__unsupported__" };
+    const headers = {
+      "Content-Type": "__unsupported__",
+      "Content-Encoding": "unknown",
+    };
     const response = await request(url, { method: "POST", body, headers });
     deepEqual(response.statusCode, 200);
     const text = await response.body.text();
@@ -275,4 +278,37 @@ describe("BodyParser", () => {
     const text = await response.body.text();
     deepEqual(text, "");
   });
+
+  for (const encoding of [
+    "GZIP",
+    "identity",
+    "unknown",
+    "unknown, gzip",
+    "gzip, unknown",
+    "compress",
+    "compress, gzip",
+  ]) {
+    it(`validates the entire Content-Encoding before parsing ${encoding}`, async () => {
+      let calls = 0;
+      app.use(
+        new BodyParser({
+          parse(input) {
+            calls++;
+            return JSON.parse(input) as unknown;
+          },
+        }),
+        (ct: Context) => ct.send(),
+      );
+      const input = '{"ok":true}';
+      const body = encoding.toLowerCase().includes("gzip")
+        ? await gzip(input)
+        : input;
+      const headers = { "Content-Type": ct_json, "Content-Encoding": encoding };
+      const res = await request(url, { method: "POST", body, headers });
+      await res.body.text();
+      const supported = encoding === "GZIP" || encoding === "identity";
+      deepEqual(res.statusCode, supported ? 200 : 415);
+      deepEqual(calls, supported ? 1 : 0);
+    });
+  }
 });
