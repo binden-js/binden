@@ -387,4 +387,52 @@ describe("Multipart", () => {
     await response.text();
     deepEqual(response.status, 200);
   });
+
+  for (const [limit, value, status] of [
+    [3, "ab", 200],
+    [3, "abc", 200],
+    [3, "abcd", 415],
+    [0, "", 200],
+    [0, "a", 415],
+    [4, "аб", 200],
+    [3, "аб", 415],
+    [4, "🙂", 200],
+    [3, "🙂", 415],
+    [undefined, "a".repeat(1024 * 1024), 200],
+    [undefined, "a".repeat(1024 * 1024 + 1), 415],
+  ] as const) {
+    it(`limits each field to ${limit ?? "the default"} bytes (received ${Buffer.byteLength(value)} bytes, ${value.slice(0, 2)})`, async () => {
+      const limits = Object.freeze(
+        limit === undefined ? {} : { fieldSize: limit },
+      );
+      app.use(multipart({ limits }), async (ct: Context) => {
+        ok(ct.request.body instanceof FormData);
+        await ct.json(ct.request.body.getAll("key"));
+      });
+      const body = new FormData();
+      body.append("key", "");
+      body.append("key", value);
+      const result = await fetch(url, { method: "POST", body });
+      deepEqual(result.status, status);
+      if (status === 200) deepEqual(await result.json(), ["", value]);
+    });
+  }
+
+  it("keeps Busboy byte truncation for a split UTF-8 field in soft mode", async () => {
+    app.use(
+      new Multipart({
+        config: { limits: { fieldSize: 3 } },
+        throw_limits: false,
+      }),
+      async (ct: Context) => {
+        ok(ct.request.body instanceof FormData);
+        await ct.json(ct.request.body.getAll("key"));
+      },
+    );
+    const body = new FormData();
+    for (const value of ["abc", "abcd", "аб", "🙂"]) body.append("key", value);
+    const result = await fetch(url, { method: "POST", body });
+    deepEqual(result.status, 200);
+    deepEqual(await result.json(), ["abc", "abc", "а�", "�"]);
+  });
 });

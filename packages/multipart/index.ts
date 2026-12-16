@@ -23,7 +23,16 @@ export class Multipart extends Middleware {
     ...rest
   }: IMultipartOptions = {}) {
     super(rest);
-    this.#config = config;
+    // Busboy signals truncation as soon as it reaches the limit.
+    this.#config = throw_limits
+      ? {
+          ...config,
+          limits: {
+            ...config.limits,
+            fieldSize: (config.limits?.fieldSize ?? 1024 * 1024) + 1,
+          },
+        }
+      : config;
     this.#throw_limits = throw_limits;
   }
 
@@ -64,7 +73,15 @@ export class Multipart extends Middleware {
           request.body = fd;
           resolve();
         })
-        .on("field", (name, value) => {
+        .on("field", (name, value, { valueTruncated }) => {
+          if (this.#throw_limits && valueTruncated) {
+            reject(
+              new BindenError(415, {
+                cause: new Error("Field exceeds fieldSize"),
+              }),
+            );
+            return;
+          }
           fd.append(name, value);
         })
         .on("file", (name, stream, { mimeType: type, filename }) => {
