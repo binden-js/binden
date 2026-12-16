@@ -1,6 +1,11 @@
 import { deepEqual, equal, rejects, throws } from "node:assert/strict";
 import { test } from "node:test";
-import { nextTags, planNext, requireMergedPush } from "./next-plan.mjs";
+import {
+  nextTags,
+  planNext,
+  rehearsalBase,
+  requireMergedPush,
+} from "./next-plan.mjs";
 import { publishChannel } from "./publish.mjs";
 import { internalRange, releaseChannel } from "./release-version.mjs";
 
@@ -216,4 +221,38 @@ test("publish credentials are confined to the next push workflow", () => {
   ]) {
     throws(() => releaseChannel(invalid), /release version/u);
   }
+});
+
+test("direct and stacked PRs rehearse against the current completed next RC", async () => {
+  const env = { GITHUB_EVENT_NAME: "pull_request" };
+  const pr = (ref, sha) => ({
+    pull_request: { base: { ref, sha }, head: { sha: head } },
+  });
+  const direct = pr("next", first);
+  const stacked = pr("codex/parent", base);
+  const ancestors = new Set([first]);
+  const check = (ancestor, commit) => {
+    equal(commit, head);
+    if (!ancestors.has(ancestor)) throw new Error("not an ancestor");
+  };
+  const rehearse = (event, next) =>
+    rehearsalBase(env, event, head, next, check);
+  const expected = { onPush: false, previousSha: first };
+  deepEqual(rehearse(direct, first), expected);
+  deepEqual(rehearse(stacked, first), expected);
+  throws(() => rehearse(pr("main", first), first), /Expected a push/u);
+  throws(() => rehearse(direct, second), /base moved/u);
+  throws(() => rehearsalBase(env, stacked, base, first, check), /checkout/u);
+  throws(() => rehearse(stacked, second), /not an ancestor/u);
+  const plan = (next, number) =>
+    planNext({
+      ...rehearse(stacked, next),
+      sha: head,
+      base,
+      tags: tags([[next, number]]),
+      getRelease: completed,
+    });
+  equal((await plan(first, 6)).version, "4.0.0-rc.7");
+  ancestors.add(second);
+  equal((await plan(second, 7)).version, "4.0.0-rc.8");
 });
