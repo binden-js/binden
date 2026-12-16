@@ -8,7 +8,7 @@ the workspaces with `npm ci` and `npm run build` at the repository root.
 
 ## Usage
 
-```ts
+```ts check
 import { Logger } from "@binden/logger";
 
 const log = new Logger({
@@ -43,12 +43,12 @@ the argument order and log levels.
 
 ### Pino
 
-```ts
+```ts check
 import pino from "pino";
 import { Logger } from "@binden/logger";
 
 const backend = pino();
-const logger = new Logger({
+export const logger = new Logger({
   level: "trace",
   write(level, message, fields) {
     backend[level](fields, message);
@@ -61,7 +61,7 @@ level. [Pino logging methods](https://github.com/pinojs/pino/blob/main/docs/api.
 
 ### Winston
 
-```ts
+```ts check
 import { createLogger, transports } from "winston";
 import { Logger } from "@binden/logger";
 
@@ -70,7 +70,7 @@ const backend = createLogger({
   transports: [new transports.Console()],
 });
 
-const logger = new Logger({
+export const logger = new Logger({
   level: "trace",
   write(level, message, fields) {
     const winstonLevel =
