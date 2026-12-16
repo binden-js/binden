@@ -46,8 +46,7 @@
     "binden": "^4.0.0"
   },
   "devDependencies": {
-    "ajv": "8.20.0",
-    "undici": "7.11.0"
+    "ajv": "8.20.0"
   },
   "publishConfig": {
     "access": "public"
