@@ -30,27 +30,34 @@ export class AcceptEncoding implements IAcceptEncoding {
 
   public static fromString(string?: string[] | string): AcceptEncoding[] {
     const input = Array.isArray(string) ? string.join(",") : string;
-    const parsed = new Map<string, AcceptEncoding>();
-    for (const part of input?.split(",") ?? []) {
-      const match =
-        /^(br|compress|deflate|gzip|x-gzip|identity|\*)(?:[ \t]*;[ \t]*q[ \t]*=[ \t]*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/u.exec(
-          part.trim().toLowerCase(),
+    const parsed: AcceptEncoding[] = [];
+    for (const [name, q_value] of codingWeights(input)) {
+      if (
+        ["br", "compress", "deflate", "gzip", "identity", "*"].includes(name)
+      ) {
+        parsed.push(
+          new AcceptEncoding({ encoding: name as IAcceptEncodings, q_value }),
         );
-      if (!match) continue;
-
-      const encoding = (
-        match[1] === "x-gzip" ? "gzip" : match[1]
-      ) as IAcceptEncodings;
-      if (!parsed.has(encoding)) {
-        const q_value = match[2] === undefined ? null : Number(match[2]);
-        parsed.set(encoding, new AcceptEncoding({ encoding, q_value }));
       }
     }
-
-    return [...parsed.values()].sort(
-      ({ q_value: a }, { q_value: b }) => (b ?? 1) - (a ?? 1),
-    );
+    return parsed.sort(({ q_value: a }, { q_value: b }) => (b ?? 1) - (a ?? 1));
   }
+}
+
+/** @internal Preserve extension codings for already encoded responses. */
+export function codingWeights(input?: string): Map<string, number | null> {
+  const weights = new Map<string, number | null>();
+  for (const part of input?.split(",") ?? []) {
+    const match =
+      /^([!#$%&'*+.^_\x60|~\w-]+)(?:[ \t]*;[ \t]*q[ \t]*=[ \t]*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/u.exec(
+        part.trim().toLowerCase(),
+      );
+    if (!match) continue;
+    const name = match[1] === "x-gzip" ? "gzip" : match[1];
+    if (!weights.has(name))
+      weights.set(name, match[2] === undefined ? null : Number(match[2]));
+  }
+  return weights;
 }
 
 export default AcceptEncoding;
