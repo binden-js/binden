@@ -1,4 +1,5 @@
 import { type Context, type IMiddlewareParams, Middleware } from "binden";
+import { codingWeights } from "binden/dist/src/headers/accept-encoding.js";
 import { registerEncoding } from "binden/dist/src/response.js";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
@@ -24,16 +25,20 @@ export class Compression extends Middleware {
 
   public run(context: Context): Context {
     const { request, response } = context;
-    const accepted = request.accept_encoding;
+    const header = request.headers["accept-encoding"];
+    const accepted = codingWeights(header);
     const allows = (coding: string) => {
-      if (request.headers["accept-encoding"] === undefined) return true;
+      if (header === undefined) return true;
       const name = coding === "x-gzip" ? "gzip" : coding;
-      const exact = accepted.find(({ encoding }) => encoding === name);
-      if (exact) return exact.q_value !== 0;
-      const wildcard = accepted.find(({ encoding }) => encoding === "*");
-      return wildcard ? wildcard.q_value !== 0 : name === "identity";
+      if (accepted.has(name)) return accepted.get(name) !== 0;
+      return accepted.has("*") ? accepted.get("*") !== 0 : name === "identity";
     };
-    const format = Compression.#getFormat(context, this.format);
+    const format =
+      header === undefined
+        ? this.format === "auto"
+          ? DefaultCompression
+          : this.format
+        : Compression.#getFormat(accepted, this.format);
     response[registerEncoding]({
       allows,
       format,
@@ -48,36 +53,23 @@ export class Compression extends Middleware {
   }
 
   static #getFormat(
-    context: Context,
+    accepted: Map<string, number | null>,
     format: IComressFormats,
   ): Exclude<IComressFormats, "auto"> | "identity" | null {
-    const { request } = context;
-    if (request.headers["accept-encoding"] === undefined) {
-      return format === "auto" ? DefaultCompression : format;
-    }
-
     const offered =
       format === "auto" ? (["br", "gzip", "deflate"] as const) : [format];
-    const accepted = request.accept_encoding;
-    const explicit = new Set(accepted.map(({ encoding }) => encoding));
-    for (const { encoding, q_value } of accepted) {
+    const ranked = [...accepted].sort(([, a], [, b]) => (b ?? 1) - (a ?? 1));
+    for (const [encoding, q_value] of ranked) {
       if (q_value === 0) continue;
       if (encoding === "identity") return encoding;
 
       const match = offered.find((item) =>
-        encoding === "*" ? !explicit.has(item) : item === encoding,
+        encoding === "*" ? !accepted.has(item) : item === encoding,
       );
       if (match) return match;
     }
 
-    if (
-      explicit.has("identity") ||
-      accepted.some(
-        ({ encoding, q_value }) => encoding === "*" && q_value === 0,
-      )
-    ) {
-      return null;
-    }
+    if (accepted.has("identity") || accepted.get("*") === 0) return null;
     return "identity";
   }
 }
