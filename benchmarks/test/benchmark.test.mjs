@@ -220,3 +220,23 @@ test("node control serves expected empty 404s through both workers", async (t) =
   for (const key of ["p50", "p90", "p97_5", "p99", "mib"])
     assert.ok(Number.isFinite(row[key]), key);
 });
+
+test("HEAD preflight sends a keep-alive request and rejects a closing server", async (t) => {
+  const received = [];
+  const server = createServer((req, res) => {
+    received.push([req.method, req.headers.connection]);
+    if (received.length > 1) res.setHeader("Connection", "close");
+    res.end();
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = "http://127.0.0.1:" + server.address().port;
+  const head = scenarios.find((s) => s.id === "head");
+  await preflight(url, head);
+  assert.deepEqual(received, [["HEAD", "keep-alive"]]);
+  await assert.rejects(preflight(url, head), /Keep-alive/);
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
+import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import autocannon from "autocannon";
 
@@ -65,6 +66,24 @@ export async function startChild(entry, root, args = []) {
 }
 
 export async function preflight(url, s) {
+  // Node fetch forces Connection: close on HEAD, even with an explicit header.
+  // Match autocannon's keep-alive request when checking this method.
+  if (s.method === "HEAD") {
+    const req = request(url, {
+      method: s.method,
+      headers: s.headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    const response = once(req, "response");
+    req.end();
+    const [res] = await response;
+    let bytes = 0;
+    for await (const chunk of res) bytes += chunk.length;
+    assert.equal(res.statusCode, s.status, s.id + " status");
+    assert.notEqual(res.headers.connection, "close", "Keep-alive required");
+    assert.equal(bytes, 0, "HEAD must have no body");
+    return;
+  }
   const response = await fetch(url, {
     method: s.method,
     headers: s.headers,
