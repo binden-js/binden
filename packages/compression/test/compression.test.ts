@@ -1,5 +1,6 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepStrictEqual, ok, rejects } from "node:assert";
+import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -51,6 +52,75 @@ describe("Compression", () => {
     await closed;
   });
 
+  for (const [accept, status] of [
+    ["br, gzip", 200],
+    ["gzip;q=0, *", 406],
+    ["br", 406],
+    ["x-gzip, identity;q=0", 200],
+  ] as const) {
+    it(`honors ${accept} for pre-encoded data`, async () => {
+      const compressed = zlib.gzipSync("ready");
+      app.use(new Compression(), (ct: Context) => {
+        ct.response.set({
+          "Content-Length": compressed.length,
+          "Content-Encoding": "gzip",
+          Vary: "Origin",
+        });
+        return ct.send(compressed);
+      });
+      const res = await request(url, {
+        headers: { "accept-encoding": accept },
+        signal: AbortSignal.timeout(2000),
+      });
+      deepStrictEqual(res.statusCode, status);
+      deepStrictEqual(res.headers.vary, "Origin, Accept-Encoding");
+      deepStrictEqual(
+        res.headers["content-encoding"],
+        status === 200 ? "gzip" : undefined,
+      );
+      deepStrictEqual(
+        Buffer.from(await res.body.arrayBuffer()),
+        status === 200 ? compressed : Buffer.alloc(0),
+      );
+    });
+  }
+
+  for (const [accept, status] of [
+    ["gzip", 206],
+    ["gzip, identity;q=0", 200],
+    ["*;q=0", 406],
+  ] as const) {
+    it(`selects the file representation before slicing for ${accept}`, async () => {
+      const file = new URL("../package.json", import.meta.url);
+      const bytes = await readFile(file);
+      app.use(new Compression(), (ct: Context) => ct.sendFile(file));
+      const res = await request(url, {
+        headers: { range: "bytes=0-9", "accept-encoding": accept },
+        signal: AbortSignal.timeout(2000),
+      });
+      deepStrictEqual(res.statusCode, status);
+      const body = Buffer.from(await res.body.arrayBuffer());
+      deepStrictEqual(
+        res.headers["content-range"],
+        status === 206 ? `bytes 0-9/${bytes.length}` : undefined,
+      );
+      deepStrictEqual(
+        res.headers["content-encoding"],
+        status === 200 ? "gzip" : undefined,
+      );
+      if (status === 200) deepStrictEqual(await gunzip(body), bytes);
+      else deepStrictEqual(body, bytes.subarray(0, status === 206 ? 10 : 0));
+    });
+  }
+
+  it("merges late Vary even for an empty response", async () => {
+    app.use(new Compression(), (ct: Context) =>
+      ct.setHeader("Vary", "Origin").send(),
+    );
+    const res = await request(url);
+    await res.body.dump();
+    deepStrictEqual(res.headers.vary, "Origin, Accept-Encoding");
+  });
   it("constructor (with default options)", async () => {
     const expected = "Hello World";
     const format = "deflate";
