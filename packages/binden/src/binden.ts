@@ -242,6 +242,7 @@ export class Binden {
       return;
     }
     if (!response.headersSent) {
+      response.statusMessage = "";
       for (const header of [
         "Content-Length",
         "Content-Encoding",
