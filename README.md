@@ -41,6 +41,15 @@ command runs package suites sequentially because some use fixed local ports.
 On the migration snapshot, `npm run release:check -- --upstream` compares
 imported source, tests, and fixtures with their original Git blobs.
 
+## Performance
+
+Run `npm run benchmark:install` once, then
+`npm run benchmark -- --base origin/next` to compare your checkout with the
+local tracking ref. PRs to `next` and `main` get a GitHub Actions summary and a
+30-day report. Performance regressions produce warnings only. See the
+[benchmark guide](benchmarks/README.md) for quick runs, per-scenario results,
+microbenchmarks and manual comparisons with other Node.js frameworks.
+
 ## Logging migration (unreleased)
 
 On this branch, pass your logger to `new Binden({ logger })` to enable logging.
