@@ -339,7 +339,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 200);
   });
 
-  it("Replies with 415 error when FormData reaches the `parts` limit (by default)", async () => {
+  it("Replies with 415 error when FormData exceeds the `parts` limit (by default)", async () => {
     const body = new FormData();
     const file = new File(["123"], "file.txt", {
       type: "plain/txt",
@@ -507,6 +507,42 @@ describe("Multipart", () => {
           Buffer.from(await result.arrayBuffer()),
           Buffer.from(value).subarray(0, fileSize),
         );
+    });
+  }
+
+  for (const [parts, extra, strict, status] of [
+    [2, false, true, 200],
+    [2, true, true, 415],
+    [2, true, false, 200],
+    [3, true, true, 200],
+    [0, false, true, 415],
+    [0, false, false, 200],
+  ] as const) {
+    it(`allows ${parts} parts (received ${extra ? 3 : 2}, strict=${strict})`, async () => {
+      app.use(
+        new Multipart({ config: { limits: { parts } }, throw_limits: strict }),
+        async (ct: Context) => {
+          ok(ct.request.body instanceof FormData);
+          const file = ct.request.body.get("file");
+          await ct.json({
+            field: ct.request.body.get("field"),
+            file: file instanceof File ? await file.text() : null,
+            extra: ct.request.body.get("extra"),
+          });
+        },
+      );
+      const body = new FormData();
+      body.append("field", "first");
+      body.append("file", new File(["last"], "file.txt"));
+      if (extra) body.append("extra", "third");
+      const result = await fetch(url, { method: "POST", body });
+      deepEqual(result.status, status);
+      if (status === 200)
+        deepEqual(await result.json(), {
+          field: parts ? "first" : null,
+          file: parts ? "last" : null,
+          extra: parts === 3 ? "third" : null,
+        });
     });
   }
 });
