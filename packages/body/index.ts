@@ -3,8 +3,8 @@ import { createInflate, createGunzip, createBrotliDecompress } from "node:zlib";
 import {
   BindenError,
   Middleware,
-  IMiddlewareParams,
-  Context,
+  type IMiddlewareParams,
+  type Context,
   ct_text,
   ct_json,
   ct_form,

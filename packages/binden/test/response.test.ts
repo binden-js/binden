@@ -1,12 +1,15 @@
 /* eslint-disable init-declarations */
 import { deepStrictEqual, ok, throws, rejects } from "node:assert";
 import { randomUUID } from "node:crypto";
-import { writeFile, rm, mkdir, rmdir, stat } from "node:fs/promises";
-import { IncomingMessage, Server, createServer } from "node:http";
+import type { Stats } from "node:fs";
+import { writeFile, rm, mkdtemp, stat } from "node:fs/promises";
+import { type IncomingMessage, type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import fastJSON from "fast-json-stringify";
 import fetch, { type RequestInit } from "node-fetch";
-import type { Stats } from "node:fs";
 
 import {
   BindenResponse,
@@ -17,34 +20,39 @@ import {
   ct_form,
   ct_html,
 } from "../index.js";
+import { close, listen } from "./server.js";
 
-const port = 8080;
-const url = `http://localhost:${port}`;
-
-suite("BindenResponse", () => {
-  const filePath = `${tmpdir()}/__binden.test.file`;
-  const dirPath = `${tmpdir()}/__binden.test.dir`;
+describe("BindenResponse", () => {
+  let filePath: string;
+  let dirPath: string;
+  let url: string;
   let msg: Buffer;
   let server: Server<typeof IncomingMessage, typeof BindenResponse>;
   let file_stats: Stats;
   let dir_stats: Stats;
 
-  setup(async () => {
-    msg = Buffer.from(randomUUID());
-    await mkdir(dirPath);
-    await writeFile(filePath, msg);
-    await new Promise<void>((resolve) => {
-      server = createServer<typeof IncomingMessage, typeof BindenResponse>({
-        ServerResponse: BindenResponse,
-      }).listen(port, () => {
-        resolve();
-      });
+  beforeEach(async () => {
+    server = createServer<typeof IncomingMessage, typeof BindenResponse>({
+      ServerResponse: BindenResponse,
     });
+    url = await listen(server);
+    msg = Buffer.from(randomUUID());
+    dirPath = await mkdtemp(join(tmpdir(), "binden-response-"));
+    filePath = join(dirPath, "file");
+    await writeFile(filePath, msg);
     dir_stats = await stat(dirPath);
     file_stats = await stat(filePath);
   });
 
-  test("ServerResponse", async () => {
+  afterEach(async () => {
+    try {
+      await close(server);
+    } finally {
+      if (dirPath) await rm(dirPath, { recursive: true, force: true });
+    }
+  });
+
+  it("ServerResponse", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         try {
@@ -60,7 +68,7 @@ suite("BindenResponse", () => {
     await serverPromise;
   });
 
-  test(".status()", async () => {
+  it(".status()", async () => {
     const status = 401;
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -80,7 +88,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(response.status, status);
   });
 
-  test(".status() (throws TypeError with unsupported code)", async () => {
+  it(".status() (throws TypeError with unsupported code)", async () => {
     const status = 499;
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -101,7 +109,7 @@ suite("BindenResponse", () => {
     await serverPromise;
   });
 
-  test(".set()", async () => {
+  it(".set()", async () => {
     const x = "X-Header";
     const y = "Y-Header";
     const z = "Z-Header";
@@ -125,7 +133,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(response.headers.get(z), headers[z].join(", "));
   });
 
-  test(".send()", async () => {
+  it(".send()", async () => {
     const cookie1 = new Cookie({ key: "__Secure-K1", value: "V1" });
     const cookie2 = new Cookie({ key: "__Host-K2", value: "V2" });
     const serverPromise = new Promise<void>((resolve, reject) => {
@@ -147,7 +155,7 @@ suite("BindenResponse", () => {
     ok(response.ok);
   });
 
-  test(".send() (`writableEnded === true`)", async () => {
+  it(".send() (`writableEnded === true`)", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response.end(() => {
@@ -168,7 +176,7 @@ suite("BindenResponse", () => {
     ok(response.ok);
   });
 
-  test(".send() (with encoding)", async () => {
+  it(".send() (with encoding)", async () => {
     const cookie1 = new Cookie({ key: "__Secure-K1", value: "V1" });
     const cookie2 = new Cookie({ key: "__Host-K2", value: "V2" });
     const string = "Hello World!";
@@ -193,7 +201,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, string);
   });
 
-  test(".send() (Buffer)", async () => {
+  it(".send() (Buffer)", async () => {
     const cookie1 = new Cookie({ key: "__Secure-K1", value: "V1" });
     const cookie2 = new Cookie({ key: "__Host-K2", value: "V2" });
     const string = "Hello World!";
@@ -218,7 +226,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, buffer);
   });
 
-  test(".send() (number)", async () => {
+  it(".send() (number)", async () => {
     const number = 1;
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -233,7 +241,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, number.toString());
   });
 
-  test(".send() (bigint)", async () => {
+  it(".send() (bigint)", async () => {
     const bigint = 1n;
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -248,7 +256,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, bigint.toString());
   });
 
-  test(".json()", async () => {
+  it(".json()", async () => {
     const json = { currency: "💶" };
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -263,7 +271,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, json);
   });
 
-  test(".json() (an array)", async () => {
+  it(".json() (an array)", async () => {
     const json = [1, "2", { currency: "💶" }];
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -278,7 +286,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, json);
   });
 
-  test(".json() (with a custom `stringify`)", async () => {
+  it(".json() (with a custom `stringify`)", async () => {
     const json = { currency: "💶", value: 120 };
     const stringify = fastJSON({
       title: "Example Schema",
@@ -307,7 +315,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, json);
   });
 
-  test(".text()", async () => {
+  it(".text()", async () => {
     const text = "😀";
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -322,7 +330,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, text);
   });
 
-  test(".html()", async () => {
+  it(".html()", async () => {
     const html = "<html></html>";
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -337,7 +345,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, html);
   });
 
-  test(".form()", async () => {
+  it(".form()", async () => {
     const form = new URLSearchParams();
     form.append("1", "2");
     form.set("0", "1");
@@ -355,7 +363,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(new URLSearchParams(data), form);
   });
 
-  test(".sendFile()", async () => {
+  it(".sendFile()", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response
@@ -382,7 +390,7 @@ suite("BindenResponse", () => {
     return response;
   }
 
-  test(".sendFile() (304 response with `If-Modified-Since`)", async () => {
+  it(".sendFile() (304 response with `If-Modified-Since`)", async () => {
     const response = await fetchFile({ method: "GET" }, file_stats);
     const lm = response.headers.get("Last-Modified");
     ok(lm !== null);
@@ -400,7 +408,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data2, "");
   });
 
-  test(".sendFile() (304 response with `If-Modified-Since` HEAD)", async () => {
+  it(".sendFile() (304 response with `If-Modified-Since` HEAD)", async () => {
     const response = await fetchFile({ method: "HEAD" }, file_stats);
     const lm = response.headers.get("Last-Modified");
     ok(lm !== null);
@@ -411,14 +419,14 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, "");
 
     const headers = { "If-Modified-Since": lm };
-    const response2 = await fetchFile({ headers });
+    const response2 = await fetchFile({ method: "HEAD", headers });
     deepStrictEqual(response2.status, 304);
 
     const data2 = await response2.text();
     deepStrictEqual(data2, "");
   });
 
-  test(".sendFile() (416 response with invalid `Range`)", async () => {
+  it(".sendFile() (416 response with invalid `Range`)", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response
@@ -439,7 +447,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, "");
   });
 
-  test(".sendFile() (Partial response with `Range`)", async () => {
+  it(".sendFile() (Partial response with `Range`)", async () => {
     const start = 10;
     const end = 20;
     const serverPromise = new Promise<void>((resolve, reject) => {
@@ -461,7 +469,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg.subarray(start, end + 1));
   });
 
-  test(".sendFile() (Full response with invalid `If-Range`)", async () => {
+  it(".sendFile() (Full response with invalid `If-Range`)", async () => {
     const start = 10;
     const end = 20;
     const serverPromise = new Promise<void>((resolve, reject) => {
@@ -485,7 +493,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg);
   });
 
-  test(".sendFile() (Partial response with suffix length)", async () => {
+  it(".sendFile() (Partial response with suffix length)", async () => {
     const end = 20;
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -508,15 +516,14 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg.subarray(msg.byteLength - end));
   });
 
-  test(".sendFile() (`this.req instanceof BindenRequest`)", async () => {
+  it(".sendFile() (`this.req instanceof BindenRequest`)", async (t) => {
     const newServer = createServer({
       ServerResponse: BindenResponse,
       IncomingMessage: BindenRequest,
     });
 
-    await new Promise<void>((resolve) => {
-      newServer.listen(port + 1, resolve);
-    });
+    const newUrl = await listen(newServer);
+    t.after(() => close(newServer));
 
     const end = 100;
     const serverPromise = new Promise<void>((resolve, reject) => {
@@ -528,28 +535,19 @@ suite("BindenResponse", () => {
       });
     });
     const headers = { Range: `bytes=  - ${end} ` };
-    const response = await fetch(`http://localhost:${port + 1}`, { headers });
+    const response = await fetch(newUrl, { headers });
     await serverPromise;
     const data = Buffer.from(await response.arrayBuffer());
     deepStrictEqual(response.headers.get("Content-Range"), null);
     deepStrictEqual(response.status, 200);
     deepStrictEqual(data, msg.subarray(msg.byteLength - end));
-    await new Promise<void>((resolve, reject) => {
-      newServer.close((error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      });
-    });
   });
 
-  test(".sendFile() (with `URL`)", async () => {
+  it(".sendFile() (with `URL`)", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response
-          .sendFile(filePath, file_stats)
+          .sendFile(pathToFileURL(filePath), file_stats)
           .catch(reject)
           .finally(() => response.end(resolve));
       });
@@ -560,7 +558,7 @@ suite("BindenResponse", () => {
     deepStrictEqual(data, msg.toString());
   });
 
-  test(".sendFile() (with invalid protocol)", async () => {
+  it(".sendFile() (with invalid protocol)", async () => {
     const path = new URL("https:/www.example.com/");
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
@@ -576,7 +574,7 @@ suite("BindenResponse", () => {
     await serverPromise;
   });
 
-  test(".sendFile() (not a regular file)", async () => {
+  it(".sendFile() (not a regular file)", async () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         rejects(
@@ -589,19 +587,5 @@ suite("BindenResponse", () => {
     });
     await fetch(url);
     await serverPromise;
-  });
-
-  teardown(async () => {
-    await rmdir(dirPath);
-    await rm(filePath);
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      });
-    });
   });
 });

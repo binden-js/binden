@@ -1,9 +1,10 @@
 import { deepStrictEqual, ok, throws } from "node:assert";
+import { describe, it } from "node:test";
 
 import { ContentType } from "../../index.js";
 
-suite("ContentType", () => {
-  test("constructor", () => {
+describe("ContentType", () => {
+  it("constructor", () => {
     const type = "video/mp4";
     const ct = new ContentType({ type });
     deepStrictEqual(ct.type, type);
@@ -17,7 +18,7 @@ suite("ContentType", () => {
     );
   });
 
-  test("constructor(with charset)", () => {
+  it("constructor(with charset)", () => {
     const type = "text/plain";
     const charset = "UTF-8";
     const boundary = "__boundary";
@@ -28,7 +29,7 @@ suite("ContentType", () => {
     deepStrictEqual(ct.toString(), `${type}; charset=${charset}`);
   });
 
-  test("constructor(with boundary)", () => {
+  it("constructor(with boundary)", () => {
     const type = "multipart/form-data";
     const charset = "UTF-8";
     const boundary = "__boundary";
@@ -39,7 +40,7 @@ suite("ContentType", () => {
     deepStrictEqual(ct.toString(), `${type}; boundary=${boundary}`);
   });
 
-  test("ContentType.fromString()", () => {
+  it("ContentType.fromString()", () => {
     const input = ` text/html `;
     const parsed = ContentType.fromString(input);
     ok(parsed);
@@ -49,7 +50,7 @@ suite("ContentType", () => {
     deepStrictEqual(parsed.toString(), "text/html");
   });
 
-  test("ContentType.fromString() (charset)", () => {
+  it("ContentType.fromString() (charset)", () => {
     const input = ` text/html ;   charset  =  utf-8  `;
     const parsed = ContentType.fromString(input);
     ok(parsed);
@@ -59,7 +60,7 @@ suite("ContentType", () => {
     deepStrictEqual(parsed.toString(), "text/html; charset=utf-8");
   });
 
-  test("ContentType.fromString() (with quoted charset)", () => {
+  it("ContentType.fromString() (with quoted charset)", () => {
     const input = ` text/html ;   charset  =  "UtF-8"  `;
     const parsed = ContentType.fromString(input);
     ok(parsed);
@@ -69,7 +70,7 @@ suite("ContentType", () => {
     deepStrictEqual(parsed.toString(), "text/html; charset=utf-8");
   });
 
-  test("ContentType.fromString() (with boudary)", () => {
+  it("ContentType.fromString() (with boudary)", () => {
     const input = `  multipart/form-data  ; boundary  =  something  `;
     const parsed = ContentType.fromString(input);
     ok(parsed);
@@ -82,7 +83,7 @@ suite("ContentType", () => {
     );
   });
 
-  test("ContentType.fromString() (with empty charset)", () => {
+  it("ContentType.fromString() (with empty charset)", () => {
     const input = `text/plain; charset=""`;
     const parsed = ContentType.fromString(input);
     ok(parsed);
@@ -92,7 +93,7 @@ suite("ContentType", () => {
     deepStrictEqual(parsed.toString(), "text/plain");
   });
 
-  test("ContentType.fromString() (invalid input)", () => {
+  it("ContentType.fromString() (invalid input)", () => {
     deepStrictEqual(ContentType.fromString(), null);
     deepStrictEqual(ContentType.fromString(""), null);
     deepStrictEqual(ContentType.fromString(";"), null);

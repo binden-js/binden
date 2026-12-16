@@ -1,22 +1,29 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepEqual, ok } from "node:assert/strict";
-import { request, Server } from "node:http";
+import { once } from "node:events";
+import { request, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Binden, Context } from "binden";
 import multipart, { Multipart } from "../index.js";
 
-const port = 8080;
-const url = `http://localhost:${port}/`;
-
 describe("Multipart", () => {
   let app: Binden;
   let server: Server;
+  let url: string;
 
   beforeEach(async () => {
     app = new Binden();
-    await new Promise<void>((resolve) => {
-      server = app.createServer().listen(port, resolve);
-    });
+    server = app.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    ok(address && typeof address !== "string");
+    url = `http://127.0.0.1:${address.port}/`;
+  });
+
+  afterEach(async () => {
+    const closed = server[Symbol.asyncDispose]();
+    server.closeAllConnections();
+    await closed;
   });
 
   it("Skips when method is `GET`", async () => {
@@ -205,7 +212,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `fields` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `fields` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     body.append("k1", "v1");
     body.append("k2", "v2");
@@ -239,7 +246,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `files` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `files` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
       type: "application/octet-stream",
@@ -288,7 +295,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `fileSize` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `fileSize` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
       type: "application/octet-stream",
@@ -348,7 +355,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 415);
   });
 
-  it("Passes an incomplete FormData when it reaches the `parts` limit (`throw_limits = true`)", async () => {
+  it("Passes an incomplete FormData when it reaches the `parts` limit (`throw_limits = false`)", async () => {
     const body = new FormData();
     const file = new File(["123"], "file.txt", {
       type: "plain/txt",
@@ -379,18 +386,5 @@ describe("Multipart", () => {
     const response = await fetch(url, { method: "POST", body });
     await response.text();
     deepEqual(response.status, 200);
-  });
-
-  afterEach(async () => {
-    server.closeIdleConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      });
-    });
   });
 });

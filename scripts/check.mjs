@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { globSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { paths, read, workspaces } from "./common.mjs";
 import { internalRange } from "./release-version.mjs";
@@ -66,6 +66,16 @@ for (const [index, path] of paths.entries()) {
     }
   }
   const manifest = read(join(path, "package.json"));
+  if (!manifest.scripts?.test?.trim()) {
+    throw new Error(`Missing test script in ${path}/package.json`);
+  }
+  const tests = globSync("test/**/*.test.ts", {
+    cwd: path,
+    withFileTypes: true,
+  });
+  if (!tests.some((file) => file.isFile())) {
+    throw new Error(`No test files matching test/**/*.test.ts in ${path}`);
+  }
   const entry = lock.packages[path];
   if (
     manifest.license !== "MIT" ||
