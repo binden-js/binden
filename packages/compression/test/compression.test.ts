@@ -1,13 +1,10 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepStrictEqual, ok } from "node:assert";
+import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-  type InputType,
-  brotliDecompress as brotliDecompressAsync,
-  gunzip as gunzipAsync,
-  inflate as inflateAsync,
-} from "node:zlib";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
 
 import { Binden, Context, Middleware } from "binden";
 import { request } from "undici";
@@ -18,44 +15,9 @@ import {
   type IComressFormats,
 } from "../index.js";
 
-function brotliDecompress(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    brotliDecompressAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function gunzip(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    gunzipAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function inflate(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    inflateAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-const port = 8080;
-const url = new URL(`http://localhost:${port}`);
+const brotliDecompress = promisify(zlib.brotliDecompress);
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
 
 class TestMiddleware extends Middleware {
   readonly #data: Buffer | string | undefined;
@@ -72,12 +34,21 @@ class TestMiddleware extends Middleware {
 describe("Compression", () => {
   let app: Binden;
   let server: Server;
+  let url: URL;
 
   beforeEach(async () => {
-    await new Promise<void>((resolve) => {
-      app = new Binden();
-      server = app.createServer().listen(port, resolve);
-    });
+    app = new Binden();
+    server = app.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    ok(address && typeof address !== "string");
+    url = new URL(`http://127.0.0.1:${address.port}`);
+  });
+
+  afterEach(async () => {
+    const closed = server[Symbol.asyncDispose]();
+    server.closeAllConnections();
+    await closed;
   });
 
   it("constructor (with default options)", async () => {
@@ -284,20 +255,5 @@ describe("Compression", () => {
     const actual = (await inflate(br)).toString();
 
     deepStrictEqual(actual, expected);
-  });
-
-  afterEach(async () => {
-    await new Promise<void>((resolve, reject) => {
-      server.closeIdleConnections();
-      setTimeout(() => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      }, 5);
-    });
   });
 });

@@ -10,12 +10,12 @@
     "npm": ">=11.11.0"
   },
   "scripts": {
-    "build": "node ../../scripts/build.mjs",
+    "build": "tsc",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
-    "test": "node --import tsx --test test/compression.test.ts",
+    "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\"",
     "prebuild": "node ../../scripts/clean.mjs"
   },
   "repository": {
@@ -45,13 +45,8 @@
     "binden": "^4.0.0"
   },
   "devDependencies": {
-    "@binden/tsconfig": "4.0.1",
-    "@types/node": "25.6.0",
     "c8": "11.0.0",
     "prettier": "3.8.3",
-    "tsx": "4.22.5",
-    "typedoc": "0.28.19",
-    "typescript": "6.0.2",
     "undici": "8.3.0"
   },
   "publishConfig": {

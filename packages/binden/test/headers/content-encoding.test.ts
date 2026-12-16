@@ -1,16 +1,17 @@
 import { deepStrictEqual } from "node:assert";
+import { describe, it } from "node:test";
 
 import { ContentEncoding } from "../../index.js";
 
-suite("ContentEncoding", () => {
-  test("constructor", () => {
+describe("ContentEncoding", () => {
+  it("constructor", () => {
     const encoding = "br";
     const ac = new ContentEncoding({ encoding });
     deepStrictEqual(ac.encoding, encoding);
     deepStrictEqual(ac.toString(), encoding);
   });
 
-  test("ContentEncoding.fromString()", () => {
+  it("ContentEncoding.fromString()", () => {
     deepStrictEqual(ContentEncoding.fromString(), []);
     deepStrictEqual(ContentEncoding.fromString(""), []);
     const input = " x-gzip , br , deflate , ignored ";
