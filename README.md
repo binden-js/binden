@@ -52,7 +52,8 @@ Coverage includes the TypeScript sources of each workspace. It requires 95%
 line and statement coverage, 90% branch coverage and 98% function coverage
 in each package. Add `check` after the language in a `ts` or `typescript` code
 fence to compile a standalone README example. The check compiles each block
-as a separate module and installs Pino and Winston in a temporary directory.
+as a separate module. It installs Pino and Winston from the dedicated lockfile
+in `scripts/examples` using `npm ci --ignore-scripts` in a temporary directory.
 
 Include the root workspace when installing a single package so npm also
 installs TypeScript and `tsx`. These commands build and test just the logger.

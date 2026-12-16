@@ -30,6 +30,8 @@ const app = new Binden();
 app.use("/formdata", new Router().post(formDataParser, next));
 ```
 
+A multipart/form-data request needs a valid boundary parameter. Missing or malformed boundaries return HTTP 415. Fields and files retain their original order, including repeated names.
+
 The default strict mode accepts fields up to and including `fieldSize` bytes (1 MiB by default). A larger field returns HTTP 415.
 
 ### Truncated `FormData`

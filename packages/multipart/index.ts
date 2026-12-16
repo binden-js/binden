@@ -4,6 +4,7 @@ import {
   type IMiddlewareParams,
   Middleware,
 } from "binden";
+import { finished, type Readable } from "node:stream";
 import busboy, { type BusboyConfig } from "busboy";
 
 export type IMultipartConfig = Omit<BusboyConfig, "headers">;
@@ -55,8 +56,8 @@ export class Multipart extends Middleware {
     }
 
     if (
-      typeof content_type?.boundary === "undefined" ||
-      content_type.boundary === null
+      headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !==
+      "multipart/form-data"
     ) {
       log.trace("`Content-Type` is not `multipart/form-data`", {
         "Content-Type": content_type?.type,
@@ -64,68 +65,67 @@ export class Multipart extends Middleware {
       return;
     }
 
-    request.body = await new Promise<FormData>((resolve, reject) => {
-      const fd = new FormData();
-      const fail = (cause: Error): void => {
-        reject(
-          new BindenError(415, { message: "`busboy` internal error", cause }),
-        );
-      };
-      const bb = busboy({ headers, ...this.#config })
-        .once("error", fail)
-        .once("close", () => resolve(fd))
-        .on("field", (name, value, { valueTruncated }) => {
-          if (this.#throw_limits && valueTruncated) {
-            reject(
-              new BindenError(415, {
-                cause: new Error("Field exceeds fieldSize"),
-              }),
-            );
-            return;
-          }
-          fd.append(name, value);
-        })
-        .on("file", (name, stream, { mimeType: type, filename }) => {
-          const chunks: Buffer[] = [];
-          stream
-            .once("error", fail)
-            .once("close", () => {
-              fd.append(name, new File(chunks, filename, { type }));
-            })
-            .on("data", (chunk: Buffer) => {
-              chunks.push(chunk);
-            })
-            .once("limit", () => {
-              if (this.#throw_limits) {
-                const cause = new Error("`busboy` reached `fileSize` limit ");
-                const error = new BindenError(415, { cause });
-                reject(error);
-              }
-            });
-        })
-        .on("fieldsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached fields limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .on("filesLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached files limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .once("partsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached parts limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        });
-      request.pipe(bb);
+    if (!content_type?.boundary) throw new BindenError(415);
+    // Give Busboy the same validated boundary, including quoted separators.
+    const bb = busboy({
+      ...this.#config,
+      headers: { "content-type": content_type.toString() },
     });
+    const files = new Set<Readable>();
+    const parts: [
+      string,
+      string | { chunks: Buffer[]; filename: string; type: string },
+    ][] = [];
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const fail = (cause: Error): void =>
+      reject(new BindenError(415, { cause }));
+    const limit = (name: string): void => {
+      if (this.#throw_limits) fail(new Error(`Multipart exceeds ${name}`));
+    };
+    const stop = finished(request, (error) => {
+      if (error) fail(error);
+    });
+
+    bb.on("error", fail)
+      .once("close", () => bb.off("error", fail))
+      .once("finish", resolve)
+      .on("field", (name, value, { valueTruncated }) => {
+        if (valueTruncated) limit("fieldSize");
+        parts.push([name, value]);
+      })
+      .on("file", (name, stream, { mimeType: type, filename }) => {
+        const chunks: Buffer[] = [];
+        parts.push([name, { chunks, filename, type }]);
+        files.add(stream);
+        stream
+          .once("error", fail)
+          .once("end", () => files.delete(stream))
+          .on("data", (chunk: Buffer) => chunks.push(chunk))
+          .once("limit", () => limit("fileSize"));
+      })
+      .once("fieldsLimit", () => limit("fields"))
+      .once("filesLimit", () => limit("files"))
+      .once("partsLimit", () => limit("parts"));
+
+    try {
+      request.pipe(bb);
+      await promise;
+      const fd = new FormData();
+      for (const [name, value] of parts) {
+        fd.append(
+          name,
+          typeof value === "string"
+            ? value
+            : new File(value.chunks, value.filename, { type: value.type }),
+        );
+      }
+      request.body = fd;
+    } finally {
+      stop();
+      request.unpipe(bb);
+      bb.destroy();
+      for (const file of files) file.destroy();
+    }
   }
 }
 
