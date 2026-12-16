@@ -69,8 +69,10 @@ Use an implementation with the current logger API for the logging scenarios.
 
 The PR workflow, `--full` and `benchmark:micro` include [microbenchmarks](src/micro.mjs)
 for header parsing, request creation and access, Context and Router. A first read
-includes request creation. Cached reads reuse one request. Each process warms up
-for 80 ms per operation and measures 120 ms per round with `node:perf_hooks`
+includes request creation. Cached reads reuse one request. Each microbenchmark sample, including
+every retry, starts in a fresh process to avoid counting one V8 optimization
+decision as six independent observations. Startup is outside the timed loop.
+Each process warms up for 80 ms and measures 120 ms with `node:perf_hooks`
 (20/30 ms in quick mode). The inner loop checks every result in batches of 256.
 Interpret ops/s and ns/op as diagnostics for the measured code path.
 

@@ -4,6 +4,7 @@ import { median, analyze, compare, regressed } from "../src/statistics.mjs";
 import { render } from "../src/report.mjs";
 import {
   order,
+  microSeries,
   series,
   metrics,
   bounded,
@@ -239,4 +240,43 @@ test("HEAD preflight sends a keep-alive request and rejects a closing server", a
   await preflight(url, head);
   assert.deepEqual(received, [["HEAD", "keep-alive"]]);
   await assert.rejects(preflight(url, head), /Keep-alive/);
+});
+
+test("micro samples warm up independently and dispose even on failure", async () => {
+  const builds = ["before", "after"].map((label) => ({ label, root: label }));
+  const settings = { rounds: 2, warmup: 80, duration: 120 };
+  const trace = [];
+  const open = (entry, root) => {
+    const sample = [root];
+    trace.push(sample);
+    return {
+      read({ id, ms }) {
+        sample.push(ms);
+        if (id === "broken") throw new Error("failed warmup");
+        return ms;
+      },
+      stop() {
+        sample.push("closed");
+      },
+    };
+  };
+  const rows = await microSeries(builds, "auth", settings, open);
+  assert.deepEqual(rows, [
+    { before: 120, after: 120 },
+    { after: 120, before: 120 },
+  ]);
+  assert.deepEqual(
+    trace,
+    ["before", "after", "after", "before"].map((root) => [
+      root,
+      80,
+      120,
+      "closed",
+    ]),
+  );
+  await assert.rejects(
+    microSeries(builds, "broken", settings, open),
+    /failed warmup/,
+  );
+  assert.deepEqual(trace.at(-1), ["before", 80, "closed"]);
 });

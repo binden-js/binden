@@ -5,7 +5,7 @@ import { read, npm } from "../../scripts/common.mjs";
 import { prepare, root } from "./builds.mjs";
 import { scenarios, frameworks, supports } from "./scenarios.mjs";
 import { compare } from "./statistics.mjs";
-import { series, startChild, httpServer } from "./runner.mjs";
+import { series, startChild, microSeries, httpServer } from "./runner.mjs";
 import { report } from "./report.mjs";
 
 const string = { type: "string" },
@@ -118,26 +118,12 @@ try {
     builds.length &&
     (options.micro || options.ci || (options.full && !manual && !selected))
   ) {
-    const workers = new Map();
-    try {
-      for (const b of builds)
-        workers.set(b.label, await startChild("./micro-worker.mjs", b.root));
-      const ids = workers.values().next().value.ready;
-      const list = options.micro && selected ? selected : ids;
-      for (const id of list) {
-        if (!ids.includes(id)) throw new Error("Unknown microbenchmark " + id);
-        await record(id, "micro", () =>
-          series(
-            builds,
-            ({ label }) => ({
-              measure: (ms) => workers.get(label).read({ id, ms }),
-            }),
-            micro,
-          ),
-        );
-      }
-    } finally {
-      await Promise.all([...workers.values()].map((w) => w.stop()));
+    const discovery = await startChild("./micro-worker.mjs", builds[0].root);
+    const ids = discovery.ready;
+    await discovery.stop();
+    for (const id of options.micro && selected ? selected : ids) {
+      if (!ids.includes(id)) throw new Error("Unknown microbenchmark " + id);
+      await record(id, "micro", () => microSeries(builds, id, micro));
     }
   }
   report(join(root, "benchmarks/results"), env, entries);

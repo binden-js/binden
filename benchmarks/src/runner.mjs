@@ -247,3 +247,22 @@ export async function series(subjects, open, settings) {
     await Promise.all([...clients.values()].map((c) => c.stop?.()));
   }
 }
+
+// A process-specific JIT decision must not get six votes, or survive a retry.
+export async function microSeries(builds, id, settings, open = startChild) {
+  const rows = [];
+  for (let round = 0; round < settings.rounds; round++) {
+    const row = {};
+    for (const { root, label } of order(builds, round)) {
+      const worker = await open("./micro-worker.mjs", root);
+      try {
+        await worker.read({ id, ms: settings.warmup });
+        row[label] = await worker.read({ id, ms: settings.duration });
+      } finally {
+        await worker.stop();
+      }
+    }
+    rows.push(row);
+  }
+  return rows;
+}
