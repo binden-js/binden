@@ -37,7 +37,7 @@ export class ContentType implements IContentType {
 
   public toString(): string {
     return typeof this.boundary === "string"
-      ? `${this.type}; boundary=${this.boundary}`
+      ? `${this.type}; boundary=${/^[\w.+-]+$/u.test(this.boundary) ? this.boundary : JSON.stringify(this.boundary)}`
       : typeof this.charset === "string" && this.charset
         ? `${this.type}; charset=${this.charset}`
         : this.type;
@@ -48,38 +48,44 @@ export class ContentType implements IContentType {
       return null;
     }
 
-    const [rawType, extra = ""] = input.split(";").map((e) => e.trim());
+    const separator = input.indexOf(";");
+    const type = (separator < 0 ? input : input.slice(0, separator))
+      .trim()
+      .toLowerCase();
+    if (!type) return null;
 
-    if (!rawType) {
-      return null;
+    const form = type === "multipart/form-data";
+    const parameters = new Map<string, string>();
+    const parameter =
+      /;[ \t]*([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)|"((?:[^\x00-\x08\x0a-\x1f\x7f"\\]|\\[\t\x20-\x7e\x80-\xff])*)")[ \t]*(?=;|$)/uy;
+    parameter.lastIndex = separator < 0 ? input.length : separator;
+    while (parameter.lastIndex < input.length) {
+      const match = parameter.exec(input);
+      if (!match) {
+        if (form) return null;
+        break;
+      }
+      const name = match[1].toLowerCase();
+      if (parameters.has(name)) {
+        if (form) return null;
+        continue;
+      }
+      parameters.set(name, match[2] ?? match[3].replace(/\\(.)/gu, "$1"));
     }
-
-    const type = rawType.toLowerCase();
-
-    const [key = "", boundary = ""] = extra
-      .split("=")
-      .map((e) => e.trim())
-      .filter((e) => e);
-
-    if (type === "multipart/form-data") {
-      return key.toLowerCase() !== "boundary" || !boundary
-        ? null
-        : new ContentType({ type, boundary });
+    if (form) {
+      const boundary = parameters.get("boundary");
+      if (
+        !boundary ||
+        !/^[\w'()+,.\/:=? -]{1,70}$/u.test(boundary) ||
+        boundary.endsWith(" ")
+      )
+        return null;
+      return new ContentType({ type, boundary });
     }
-
-    if (key.toLowerCase() === "charset") {
-      return new ContentType({
-        type,
-        charset:
-          boundary.startsWith(`"`) && boundary.endsWith(`"`)
-            ? boundary.length > 2
-              ? boundary.substring(1, boundary.length - 1).toLowerCase()
-              : ""
-            : boundary.toLowerCase(),
-      });
-    }
-
-    return new ContentType({ type });
+    return new ContentType({
+      type,
+      charset: parameters.get("charset")?.toLowerCase() ?? null,
+    });
   }
 }
 
