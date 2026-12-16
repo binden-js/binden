@@ -64,6 +64,9 @@ npm run build -w @binden/logger
 npm test -w @binden/logger
 ```
 
+Run `npm run audit:report` for the runtime and full dependency reports.
+See the [manual review](AUDIT-DISPOSITION.md) for the current lockfile.
+
 On the migration snapshot, `npm run release:check -- --upstream` compares
 imported source, tests, and fixtures with their original Git blobs.
 
