@@ -1,11 +1,5 @@
 export type IAcceptEncodings =
-  | "*"
-  | "br"
-  | "compress"
-  | "deflate"
-  | "gzip"
-  | "identity"
-  | "x-gzip";
+  "*" | "br" | "compress" | "deflate" | "gzip" | "identity" | "x-gzip";
 
 export interface IAcceptEncoding {
   encoding: IAcceptEncodings;
@@ -35,39 +29,27 @@ export class AcceptEncoding implements IAcceptEncoding {
   }
 
   public static fromString(string?: string[] | string): AcceptEncoding[] {
-    let input = string;
+    const input = Array.isArray(string) ? string.join(",") : string;
+    const parsed = new Map<string, AcceptEncoding>();
+    for (const part of input?.split(",") ?? []) {
+      const match =
+        /^(br|compress|deflate|gzip|x-gzip|identity|\*)(?:[ \t]*;[ \t]*q[ \t]*=[ \t]*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/u.exec(
+          part.trim().toLowerCase(),
+        );
+      if (!match) continue;
 
-    if (typeof input === "undefined") {
-      return [];
-    } else if (Array.isArray(input)) {
-      input = input.join(",");
+      const encoding = (
+        match[1] === "x-gzip" ? "gzip" : match[1]
+      ) as IAcceptEncodings;
+      if (!parsed.has(encoding)) {
+        const q_value = match[2] === undefined ? null : Number(match[2]);
+        parsed.set(encoding, new AcceptEncoding({ encoding, q_value }));
+      }
     }
 
-    const encodings = [
-      "gzip",
-      "x-gzip",
-      "compress",
-      "deflate",
-      "br",
-      "*",
-      "identity",
-    ];
-
-    return input
-      .split(",")
-      .map((e) => e.trim().split(";q="))
-      .map<[string, number]>(([e, q]) => [
-        e.trim(),
-        Number((q as string | undefined)?.trim()),
-      ])
-      .filter((e): e is [IAcceptEncodings, number] => encodings.includes(e[0]))
-      .map(([encoding, q_value]) => {
-        if (isNaN(q_value)) {
-          return new AcceptEncoding({ encoding });
-        }
-        return new AcceptEncoding({ encoding, q_value });
-      })
-      .sort(({ q_value: a }, { q_value: b }) => (b ?? 1) - (a ?? 1));
+    return [...parsed.values()].sort(
+      ({ q_value: a }, { q_value: b }) => (b ?? 1) - (a ?? 1),
+    );
   }
 }
 

@@ -34,7 +34,7 @@ describe("BindenRequest", () => {
           deepStrictEqual(request.accept_encoding[0].encoding, "*");
           deepStrictEqual(request.accept_encoding[0].q_value, null);
 
-          deepStrictEqual(request.accept_encoding[1].encoding, "x-gzip");
+          deepStrictEqual(request.accept_encoding[1].encoding, "gzip");
           deepStrictEqual(request.accept_encoding[1].q_value, 0.3);
 
           deepStrictEqual(request.accept_encoding[2].encoding, "br");

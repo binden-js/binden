@@ -1,4 +1,9 @@
-import { Context, type IMiddlewareParams, Middleware } from "binden";
+import {
+  BindenError,
+  Context,
+  type IMiddlewareParams,
+  Middleware,
+} from "binden";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
 export const DefaultCompression = "br";
@@ -22,6 +27,17 @@ export class Compression extends Middleware {
   }
 
   public run(context: Context): Context {
+    const vary = String(context.response.getHeader("Vary") ?? "");
+    const fields = vary
+      .toLowerCase()
+      .split(",")
+      .map((field) => field.trim());
+    if (!fields.includes("*") && !fields.includes("accept-encoding")) {
+      context.response.setHeader(
+        "Vary",
+        vary ? vary + ", Accept-Encoding" : "Accept-Encoding",
+      );
+    }
     const format = Compression.#getFormat(context, this.format);
 
     if (format === "identity") {
@@ -92,34 +108,33 @@ export class Compression extends Middleware {
     context: Context,
     format: IComressFormats,
   ): Exclude<IComressFormats, "auto"> | "identity" {
-    if (format !== "auto") {
-      return format;
+    const { request } = context;
+    if (request.headers["accept-encoding"] === undefined) {
+      return format === "auto" ? DefaultCompression : format;
     }
 
-    const { accept_encoding } = context.request;
+    const offered =
+      format === "auto" ? (["br", "gzip", "deflate"] as const) : [format];
+    const accepted = request.accept_encoding;
+    const explicit = new Set(accepted.map(({ encoding }) => encoding));
+    for (const { encoding, q_value } of accepted) {
+      if (q_value === 0) continue;
+      if (encoding === "identity") return encoding;
 
-    if (!accept_encoding.length) {
-      return DefaultCompression;
+      const match = offered.find((item) =>
+        encoding === "*" ? !explicit.has(item) : item === encoding,
+      );
+      if (match) return match;
     }
 
-    for (const { encoding } of accept_encoding) {
-      /* eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check */
-      switch (encoding) {
-        case "*":
-          return DefaultCompression;
-        case "identity":
-          return "identity";
-        case "x-gzip":
-          return "gzip";
-        case "br":
-        case "deflate":
-        case "gzip":
-          return encoding;
-        default:
-          break;
-      }
+    if (
+      explicit.has("identity") ||
+      accepted.some(
+        ({ encoding, q_value }) => encoding === "*" && q_value === 0,
+      )
+    ) {
+      throw new BindenError(406);
     }
-
     return "identity";
   }
 }

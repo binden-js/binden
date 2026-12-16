@@ -143,6 +143,7 @@ describe("Compression", () => {
     const headers = { "Accept-Encoding": format };
     const response = await request(url, { headers });
 
+    deepStrictEqual(response.headers.vary, "Accept-Encoding");
     deepStrictEqual(response.headers["content-encoding"], DefaultCompression);
     deepStrictEqual(response.statusCode, 200);
 
@@ -156,8 +157,7 @@ describe("Compression", () => {
     const expected = "Hello World";
     app.use(new Compression({ format: "auto" }), new TestMiddleware(expected));
 
-    const headers = { "Accept-Encoding": "" };
-    const response = await request(url, { headers });
+    const response = await request(url);
 
     deepStrictEqual(response.headers["content-encoding"], DefaultCompression);
     deepStrictEqual(response.statusCode, 200);
@@ -256,4 +256,77 @@ describe("Compression", () => {
 
     deepStrictEqual(actual, expected);
   });
+
+  for (const [input, expected, format = "auto"] of [
+    ["", "identity"],
+    ["gzip;q=0", "identity"],
+    ["GZIP", "gzip"],
+    ["br;q=0, *;q=1", "gzip"],
+    ["*;q=1, br;q=0, gzip;q=0", "deflate"],
+    ["gzip;q=0.4, br;Q=0.8", "br"],
+    ["gzip, br", "gzip"],
+    ["br, gzip", "br"],
+    ["gzip;q=0, gzip;q=1", "identity"],
+    ["X-GZIP;q=0, gzip, identity;q=0", "406"],
+    ["gzip;q=1.1, gzip;q=0.7", "gzip"],
+    ["gzip;q=0.0001", "identity"],
+    ["*;q=0", "406"],
+    ["identity;q=0, gzip;q=0", "406"],
+    ["*;q=0, identity;q=0.1", "identity"],
+    ["*;q=0, x-gzip", "gzip"],
+    ["gzip;q=0, *", "identity", "gzip"],
+    ["br", "identity", "gzip"],
+    ["br, identity;q=0", "406", "gzip"],
+    ["gzip;q=0, identity;q=0", "406", "gzip"],
+    ["x-gzip", "gzip", "gzip"],
+    ["*", "gzip", "gzip"],
+    ["", "identity", "gzip"],
+  ] as const) {
+    it(`negotiates ${format} for "${input}"`, async () => {
+      app.use(
+        (ct: Context) => {
+          ct.response.setHeader("Vary", "Origin");
+        },
+        new Compression({ format }),
+        new TestMiddleware("content"),
+      );
+      const response = await request(url, {
+        headers: { "accept-encoding": input },
+      });
+      const bytes = Buffer.from(await response.body.arrayBuffer());
+      deepStrictEqual(response.statusCode, expected === "406" ? 406 : 200);
+      deepStrictEqual(
+        response.headers["content-encoding"],
+        expected === "identity" || expected === "406" ? undefined : expected,
+      );
+      deepStrictEqual(response.headers.vary, "Origin, Accept-Encoding");
+      if (expected === "406") deepStrictEqual(bytes.length, 0);
+      else {
+        const decoded =
+          expected === "gzip"
+            ? await gunzip(bytes)
+            : expected === "br"
+              ? await brotliDecompress(bytes)
+              : expected === "deflate"
+                ? await inflate(bytes)
+                : bytes;
+        deepStrictEqual(decoded.toString(), "content");
+      }
+    });
+  }
+
+  for (const vary of ["Origin, accept-encoding", "*"]) {
+    it(`preserves Vary: ${vary}`, async () => {
+      app.use(
+        (ct: Context) => {
+          ct.response.setHeader("Vary", vary);
+        },
+        new Compression(),
+        new TestMiddleware("ok"),
+      );
+      const response = await request(url);
+      await response.body.dump();
+      deepStrictEqual(response.headers.vary, vary);
+    });
+  }
 });
