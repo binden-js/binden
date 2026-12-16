@@ -56,8 +56,8 @@ export class Multipart extends Middleware {
     }
 
     if (
-      typeof content_type?.boundary === "undefined" ||
-      content_type.boundary === null
+      headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !==
+      "multipart/form-data"
     ) {
       log.trace("`Content-Type` is not `multipart/form-data`", {
         "Content-Type": content_type?.type,
@@ -65,7 +65,12 @@ export class Multipart extends Middleware {
       return;
     }
 
-    const bb = busboy({ headers, ...this.#config });
+    if (!content_type?.boundary) throw new BindenError(415);
+    // Give Busboy the same validated boundary, including quoted separators.
+    const bb = busboy({
+      ...this.#config,
+      headers: { "content-type": content_type.toString() },
+    });
     const files = new Set<Readable>();
     const parts: [
       string,

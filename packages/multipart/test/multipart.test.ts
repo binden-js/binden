@@ -153,25 +153,43 @@ describe("Multipart", () => {
     deepEqual(data, "");
   });
 
-  it("Skips when `multipart/form-data` is missing `boundary`", async () => {
-    const body = "Hello World";
-    const form_data = "multipart/form-data";
-    const assert = async (ct: Context): Promise<void> => {
-      deepEqual(ct.request.headers["content-type"], form_data);
-      ok(typeof ct.request.body === "undefined");
-      await ct.send();
-    };
+  for (const suffix of [
+    "",
+    "; boundary=",
+    '; boundary=""',
+    '; boundary="abc',
+    "; boundary=x; bad",
+    "; boundary=x; boundary=y",
+    '; boundary="bad;"',
+    "; boundary=" + "a".repeat(71),
+  ]) {
+    it("rejects invalid multipart parameters " + suffix, async () => {
+      app.use(multipart(), (ct: Context) => ct.send());
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "multipart/form-data" + suffix },
+        body: "--x--\r\n",
+      });
+      await res.text();
+      deepEqual(res.status, 415);
+    });
+  }
 
-    app.use(multipart(), assert);
-
+  it("accepts boundary after quoted parameters and escaped characters", async () => {
+    app.use(multipart(), (ct: Context) => {
+      ok(ct.request.body instanceof FormData);
+      return ct.json([...ct.request.body.entries()]);
+    });
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": form_data },
-      body,
+      headers: {
+        "Content-Type":
+          'Multipart/Form-Data; note="a;\\"b"; charset=utf-8; Boundary="x=y"',
+      },
+      body: '--x=y\r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--x=y--\r\n',
     });
-    const data = (await response.text()) as unknown;
     deepEqual(response.status, 200);
-    deepEqual(data, "");
+    deepEqual(await response.json(), [["field", "value"]]);
   });
 
   it("Parses body as `FormData`", async () => {
