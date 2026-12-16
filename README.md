@@ -35,8 +35,11 @@ npm test
 npm run test:tooling
 ```
 
-The root build runs the workspaces in dependency order. Run it before
-testing so middleware can import the local build of `binden`.
+All five workspaces share the root TypeScript compiler and
+[`tsconfig.base.json`](./tsconfig.base.json). Each workspace sets its own
+output directory to `dist`. The root build type-checks source files and tests
+in dependency order. Run it before testing so middleware can import the
+local build of `binden`.
 
 `npm test` runs each workspace in turn. Node's built-in test runner uses
 `tsx` to load TypeScript tests from `test/`, including nested directories.

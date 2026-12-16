@@ -9,9 +9,7 @@ import { json, npm, read } from "./common.mjs";
 const source = resolve(process.argv[2] ?? "release-artifacts");
 const { archives, version } = read(join(source, "release-manifest.json"));
 const license = readFileSync("LICENSE", "utf8");
-const consumerTools = createRequire(
-  resolve("packages/compression/package.json"),
-);
+const consumerTools = createRequire(import.meta.url);
 const compiler = consumerTools.resolve("typescript/bin/tsc");
 const nodeTypes = consumerTools.resolve("@types/node/package.json");
 

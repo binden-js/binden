@@ -1,5 +1,5 @@
 import { METHODS } from "node:http";
-import { Middleware, IMiddleware } from "./middleware.js";
+import { Middleware, type IMiddleware } from "./middleware.js";
 
 export interface IRouterOptions {
   guarded?: boolean;

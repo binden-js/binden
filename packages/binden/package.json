@@ -10,7 +10,7 @@
     "npm": ">=10.2.4"
   },
   "scripts": {
-    "build": "node ../../scripts/build.mjs",
+    "build": "tsc",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report --reporter=lcov",
@@ -40,16 +40,12 @@
   },
   "homepage": "https://github.com/binden-js/binden#readme",
   "devDependencies": {
-    "@binden/tsconfig": "2.0.0",
-    "@types/node": "22.5.0",
     "@types/sinon": "17.0.3",
     "c8": "11.0.0",
     "fast-json-stringify": "7.0.1",
     "node-fetch": "3.3.2",
     "prettier": "3.8.4",
-    "sinon": "19.0.2",
-    "typedoc": "0.28.19",
-    "typescript": "5.5.4"
+    "sinon": "19.0.2"
   },
   "funding": {
     "type": "Coinbase Commerce",

@@ -14,7 +14,7 @@
     "npm": ">=10.9.2"
   },
   "scripts": {
-    "build": "node ../../scripts/build.mjs",
+    "build": "tsc",
     "coverage": "c8 npm test",
     "docs:build": "typedoc",
     "postcoverage": "c8 report",
@@ -43,12 +43,8 @@
     "binden": "^4.0.0"
   },
   "devDependencies": {
-    "@binden/tsconfig": "3.0.0",
-    "@types/node": "24.0.7",
     "c8": "10.1.3",
-    "prettier": "3.6.2",
-    "typedoc": "0.28.6",
-    "typescript": "5.8.3"
+    "prettier": "3.6.2"
   },
   "bugs": {
     "url": "https://github.com/binden-js/multipart/issues"

@@ -7,13 +7,13 @@ import {
   brotliCompress as brotliCompressAsync,
   gzip as gzipAsync,
   deflate as deflateAsync,
-  InputType,
+  type InputType,
 } from "node:zlib";
-import AJV, { JTDDataType } from "ajv/dist/jtd.js";
+import { Ajv as AJV, type JTDDataType } from "ajv/dist/jtd.js";
 import { Agent, errors, request } from "undici";
 import { Binden, Context, ct_text, ct_json, ct_form } from "binden";
 
-import { BodyParser, IParse } from "../index.js";
+import { BodyParser, type IParse } from "../index.js";
 
 function brotliCompress(data: InputType): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {

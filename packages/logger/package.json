@@ -10,7 +10,7 @@
     "npm": ">=10.2.4"
   },
   "scripts": {
-    "build": "node ../../scripts/build.mjs",
+    "build": "tsc",
     "docs:build": "typedoc",
     "postdocs:build": "prettier -c -w ./docs",
     "prebuild": "node ../../scripts/clean.mjs",
@@ -34,11 +34,7 @@
   },
   "homepage": "https://github.com/binden-js/binden/tree/next/packages/logger#readme",
   "devDependencies": {
-    "@binden/tsconfig": "2.0.0",
-    "@types/node": "20.19.43",
-    "prettier": "3.8.4",
-    "typedoc": "0.28.20",
-    "typescript": "5.5.2"
+    "prettier": "3.8.4"
   },
   "publishConfig": {
     "access": "public"
