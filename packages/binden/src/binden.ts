@@ -7,7 +7,7 @@ import { BindenError } from "./error.js";
 import { dummyLogger, type Logger } from "./logger.js";
 import { Middleware, type IMiddleware } from "./middleware.js";
 import { BindenRequest } from "./request.js";
-import { BindenResponse, ct_text, ct_json } from "./response.js";
+import { BindenResponse, ct_text, ct_json, resetEncoding } from "./response.js";
 import { Router } from "./router.js";
 
 type IUseOptions = IStackItem | RegExp | string | null | undefined;
@@ -237,6 +237,10 @@ export class Binden {
   #errorHandler(context: Context, error: unknown): void {
     const { response, log } = context;
     if (response.writableEnded || response.destroyed) return;
+    if (response[resetEncoding]()) {
+      response.destroy();
+      return;
+    }
     if (!response.headersSent) {
       for (const header of [
         "Content-Length",

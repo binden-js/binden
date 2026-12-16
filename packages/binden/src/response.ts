@@ -7,8 +7,9 @@ import {
   ServerResponse,
   STATUS_CODES,
 } from "node:http";
-import { Readable } from "node:stream";
+import { pipeline, Readable, type Transform, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
+import { BindenError } from "./error.js";
 import ContentRange from "./headers/content-range.js";
 import type Cookie from "./headers/cookie.js";
 import IfModifiedSince from "./headers/if-modified-since.js";
@@ -23,6 +24,29 @@ export const ct_form = "application/x-www-form-urlencoded";
 export type IHeadersValue = number | string | readonly string[];
 
 export type IHeaders = Record<string, IHeadersValue>;
+
+/** @internal Shared only with @binden/compression and the error handler. */
+export const registerEncoding = Symbol("registerEncoding");
+export const resetEncoding = Symbol("resetEncoding");
+
+interface Encoding {
+  allows: (coding: string) => boolean;
+  format: string | null;
+  create: () => Transform;
+}
+
+function checkChunk(chunk: unknown, encoding: unknown): void {
+  if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
+    throw new TypeError("Expected a string or Uint8Array");
+  }
+  if (
+    typeof chunk === "string" &&
+    typeof encoding === "string" &&
+    !Buffer.isEncoding(encoding)
+  ) {
+    throw new TypeError("Unknown encoding");
+  }
+}
 
 export class BindenResponse<
   Request extends IncomingMessage = IncomingMessage,
@@ -53,18 +77,173 @@ export class BindenResponse<
     return this;
   }
 
+  #encodings: Encoding[] | undefined;
+  #input?: Transform;
+  #empty = false;
+
+  public [registerEncoding](encoding: Encoding): void {
+    if (!this.headersSent) (this.#encodings ??= []).unshift(encoding);
+  }
+
+  #vary(): void {
+    const value = String(this.getHeader("Vary") ?? "");
+    const fields = value
+      .toLowerCase()
+      .split(",")
+      .map((field) => field.trim());
+    if (!fields.includes("*") && !fields.includes("accept-encoding")) {
+      this.setHeader(
+        "Vary",
+        value ? value + ", Accept-Encoding" : "Accept-Encoding",
+      );
+    }
+  }
+
+  public [resetEncoding](): boolean {
+    if (!this.headersSent && this.#encodings) {
+      this.#vary();
+      this.#encodings = undefined;
+    }
+    return !!this.#input;
+  }
+
+  #select(status: number): Encoding[] {
+    const layers = this.#encodings!;
+    const { allows } = layers[0];
+    const existing = this.getHeader("Content-Encoding");
+    if (existing !== undefined) {
+      const codings = String(existing)
+        .toLowerCase()
+        .split(",")
+        .map((item) => item.trim());
+      if (!codings.every(allows)) throw new BindenError(406);
+      return [];
+    }
+    if (status === 206) {
+      if (!allows("identity")) throw new BindenError(406);
+      return [];
+    }
+    if (layers.some(({ format }) => format === null))
+      throw new BindenError(406);
+    return layers.filter(({ format }) => format !== "identity");
+  }
+
+  #start(layers: Encoding[]): void {
+    const streams = layers.map((layer) => layer.create());
+    const input = streams[0];
+    this.#input = input;
+    // Keep the native HTTP writer outside the pipeline. Its write callback
+    // throttles the final encoder until the socket accepts the output.
+    const output = new Writable({
+      write: (chunk: Buffer, _encoding, callback) => {
+        super.write(chunk, callback);
+      },
+      final: (callback) => {
+        super.end(callback);
+      },
+    });
+    const close = (): void => {
+      input.destroy();
+    };
+    this.once("close", close);
+    input.on("drain", () => this.emit("drain"));
+    pipeline([...streams, output], (error) => {
+      this.off("close", close);
+      if (error) this.destroy(error);
+    });
+  }
+
   public override writeHead(
     status: number,
     reason?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
     headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
   ): this {
+    const message = typeof reason === "string" ? reason : undefined;
+    const supplied =
+      headers ?? (typeof reason === "string" ? undefined : reason);
+    let layers: Encoding[] | undefined;
+    if (this.#encodings && !this.headersSent) {
+      if (Array.isArray(supplied)) {
+        if (supplied.length % 2) throw new TypeError("Expected header pairs");
+        for (let i = 0; i < supplied.length; i += 2)
+          this.removeHeader(String(supplied[i]));
+        for (let i = 0; i < supplied.length; i += 2)
+          this.appendHeader(String(supplied[i]), String(supplied[i + 1]));
+      } else if (supplied) {
+        for (const [key, value] of Object.entries(supplied))
+          this.setHeader(key, value!);
+      }
+      this.#vary();
+      if (
+        !this.#empty &&
+        this.req.method !== "HEAD" &&
+        status >= 200 &&
+        status !== 204 &&
+        status !== 304
+      ) {
+        layers = this.#select(status);
+        if (layers.length) {
+          this.removeHeader("Content-Length");
+          this.setHeader(
+            "Content-Encoding",
+            layers.map(({ format }) => format!),
+          );
+        }
+      }
+    }
     if (this.#cookies?.size && !this.headersSent) {
       for (const cookie of this.#cookies)
         this.appendHeader("Set-Cookie", cookie.toString());
     }
-    return typeof reason === "string"
-      ? super.writeHead(status, reason, headers)
-      : super.writeHead(status, headers ?? reason);
+    super.writeHead(status, message, this.#encodings ? undefined : supplied);
+    if (layers?.length) this.#start(layers);
+    return this;
+  }
+
+  public override write(
+    chunk: unknown,
+    encoding?: BufferEncoding | ((error?: Error | null) => void),
+    callback?: (error?: Error | null) => void,
+  ): boolean {
+    if (this.#encodings && !this.headersSent) {
+      checkChunk(chunk, encoding);
+      this.flushHeaders();
+    }
+    const args: [unknown, BufferEncoding, typeof callback] = [
+      chunk,
+      encoding as BufferEncoding,
+      callback,
+    ];
+    return this.#input ? this.#input.write(...args) : super.write(...args);
+  }
+
+  public override end(
+    chunk?: unknown,
+    encoding?: BufferEncoding | (() => void),
+    callback?: () => void,
+  ): this {
+    const data = typeof chunk === "function" ? undefined : chunk;
+    if (this.#encodings && !this.headersSent) {
+      if (data != null) checkChunk(data, encoding);
+      this.#empty =
+        data == null ||
+        data === "" ||
+        (data instanceof Uint8Array && !data.length);
+      if (!this.#empty) this.writeHead(this.statusCode);
+    }
+    if (!this.#input)
+      return super.end(chunk, encoding as BufferEncoding, callback);
+    const done =
+      typeof chunk === "function"
+        ? (chunk as () => void)
+        : typeof encoding === "function"
+          ? encoding
+          : callback;
+    if (done) this.once("finish", done);
+    if (data == null) this.#input.end();
+    else if (typeof encoding === "string") this.#input.end(data, encoding);
+    else this.#input.end(data);
+    return this;
   }
 
   /** Send a response */
@@ -85,6 +264,14 @@ export class BindenResponse<
         this.end(resolve);
       });
     } else if (data instanceof Readable) {
+      if (this.#encodings && !this.headersSent) {
+        try {
+          this.#select(this.statusCode);
+        } catch (error) {
+          data.destroy();
+          return Promise.reject(error);
+        }
+      }
       return new Promise<void>((resolve, reject) => {
         data.once("error", reject).once("end", resolve).pipe(this);
       });
@@ -177,7 +364,13 @@ export class BindenResponse<
 
     const ifRange = new Date((this.req.headers["if-range"] ?? "") as string);
 
-    if (!range || ifRange < lm) {
+    if (
+      !range ||
+      ifRange < lm ||
+      (this.#encodings &&
+        !this.hasHeader("Content-Encoding") &&
+        !this.#encodings[0].allows("identity"))
+    ) {
       const stream = createReadStream(url);
       return this.setHeader("Content-Length", size).send(stream);
     } else if (typeof range.start === "number" && range.start >= size) {

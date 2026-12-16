@@ -1,9 +1,5 @@
-import {
-  BindenError,
-  Context,
-  type IMiddlewareParams,
-  Middleware,
-} from "binden";
+import { type Context, type IMiddlewareParams, Middleware } from "binden";
+import { registerEncoding } from "binden/dist/src/response.js";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
 export const DefaultCompression = "br";
@@ -27,87 +23,34 @@ export class Compression extends Middleware {
   }
 
   public run(context: Context): Context {
-    const vary = String(context.response.getHeader("Vary") ?? "");
-    const fields = vary
-      .toLowerCase()
-      .split(",")
-      .map((field) => field.trim());
-    if (!fields.includes("*") && !fields.includes("accept-encoding")) {
-      context.response.setHeader(
-        "Vary",
-        vary ? vary + ", Accept-Encoding" : "Accept-Encoding",
-      );
-    }
+    const { request, response } = context;
+    const accepted = request.accept_encoding;
+    const allows = (coding: string) => {
+      if (request.headers["accept-encoding"] === undefined) return true;
+      const name = coding === "x-gzip" ? "gzip" : coding;
+      const exact = accepted.find(({ encoding }) => encoding === name);
+      if (exact) return exact.q_value !== 0;
+      const wildcard = accepted.find(({ encoding }) => encoding === "*");
+      return wildcard ? wildcard.q_value !== 0 : name === "identity";
+    };
     const format = Compression.#getFormat(context, this.format);
-
-    if (format === "identity") {
-      return context;
-    }
-
-    const { response } = context;
-
-    const raw = response.getHeader("Content-Encoding");
-
-    response.setHeader(
-      "Content-Encoding",
-      typeof raw === "undefined"
-        ? format
-        : [format, ...(Array.isArray(raw) ? raw : [`${raw}`])],
-    );
-
-    const compress =
-      format === "br"
-        ? createBrotliCompress()
-        : format === "deflate"
-          ? createDeflate()
-          : createGzip();
-
-    compress.pipe(response);
-
-    const proxyResponse = new Proxy(response, {
-      get(_r, p: string): unknown {
-        if (p === "write") {
-          return function write(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: (error?: Error | null) => void,
-          ): void {
-            compress.write(data, encoding, cb);
-          };
-        } else if (p === "end") {
-          return function end(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: () => void,
-          ): void {
-            compress.end(data, encoding, cb);
-          };
-        }
-
-        return (response as unknown as Record<string, unknown>)[p];
-      },
+    response[registerEncoding]({
+      allows,
+      format,
+      create:
+        format === "br"
+          ? createBrotliCompress
+          : format === "gzip"
+            ? createGzip
+            : createDeflate,
     });
-
-    return new Proxy(context, {
-      get(_ct, p: string): unknown {
-        if (p === "response") {
-          return proxyResponse;
-        }
-
-        return (context as unknown as Record<string, unknown>)[p];
-      },
-
-      set(_ct, p: string, value: unknown): boolean {
-        (context as unknown as Record<string, unknown>)[p] = value;
-        return true;
-      },
-    });
+    return context;
   }
 
   static #getFormat(
     context: Context,
     format: IComressFormats,
-  ): Exclude<IComressFormats, "auto"> | "identity" {
+  ): Exclude<IComressFormats, "auto"> | "identity" | null {
     const { request } = context;
     if (request.headers["accept-encoding"] === undefined) {
       return format === "auto" ? DefaultCompression : format;
@@ -133,7 +76,7 @@ export class Compression extends Middleware {
         ({ encoding, q_value }) => encoding === "*" && q_value === 0,
       )
     ) {
-      throw new BindenError(406);
+      return null;
     }
     return "identity";
   }
