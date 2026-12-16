@@ -114,7 +114,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BINDEN_NEXT_BASE: ${{ vars.BINDEN_NEXT_BASE }}
-          PLAN_NEXT: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' }}
+          PLAN_NEXT: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' || startsWith(github.base_ref, 'codex/') }}
         run: |
           test "$(npm --version)" = 11.21.3
           mkdir release-artifacts

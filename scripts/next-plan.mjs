@@ -154,20 +154,28 @@ async function main() {
     throw new Error("Expected the Binden next workflow and its starting SHA");
   const event = read(env.GITHUB_EVENT_PATH);
   const onPush = env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === nextRef;
+  const stacked = event.pull_request?.base?.ref?.startsWith("codex/");
   const onPR =
     env.GITHUB_EVENT_NAME === "pull_request" &&
-    event.pull_request?.base?.ref === "next";
+    (event.pull_request?.base?.ref === "next" || stacked);
   if (!onPR && !onPush)
     throw new Error("Expected a push or pull request for next");
 
-  const previousSha = onPush ? event.before : event.pull_request.base.sha;
+  const next = remoteNext();
+  // A stacked PR rehearses the RC against next, not its unmerged parent.
+  const previousSha = onPush
+    ? event.before
+    : stacked
+      ? next
+      : event.pull_request.base.sha;
   if (
     sha !== (onPush ? env.GITHUB_SHA : event.pull_request.head.sha) ||
-    remoteNext() !== (onPush ? sha : previousSha)
+    next !== (onPush ? sha : previousSha)
   )
     throw new Error(
       "The checkout or next base moved. Re-run against the updated branch",
     );
+  if (onPR && stacked) git(["merge-base", "--is-ancestor", next, sha]);
   const pullRequest = onPush
     ? await githubMerge(
         env.GITHUB_EVENT_NAME,
