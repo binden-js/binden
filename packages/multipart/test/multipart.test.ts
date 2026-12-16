@@ -435,4 +435,44 @@ describe("Multipart", () => {
     deepEqual(result.status, 200);
     deepEqual(await result.json(), ["abc", "abc", "а�", "�"]);
   });
+
+  for (const limits of [
+    { fieldSize: 1 },
+    { fields: 1 },
+    { fileSize: 1 },
+    { files: 1 },
+    { parts: 1 },
+    {},
+  ]) {
+    it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
+      let observed: Context | undefined;
+      let calls = 0;
+      app.use(
+        (ct: Context) => {
+          observed = ct;
+        },
+        multipart({ limits }),
+        () => {
+          calls++;
+        },
+      );
+      const body = new FormData();
+      body.append("first", "a");
+      body.append("second", "bb");
+      body.append("file", new File(["ab"], "file.txt"));
+      body.append("file", new File(["cd"], "other.txt"));
+      const options = Object.keys(limits).length
+        ? { body }
+        : {
+            headers: { "content-type": "multipart/form-data; boundary=x" },
+            body: '--x\r\nContent-Disposition: form-data; name="field"\r\n\r\nok\r\n--x\r\ninvalid\r\n\r\n',
+          };
+      const response = await fetch(url, { method: "POST", ...options });
+      deepEqual(response.status, 415);
+      await response.text();
+      ok(observed);
+      deepEqual(observed.request.body, undefined);
+      deepEqual(calls, 0);
+    });
+  }
 });

@@ -62,17 +62,16 @@ export class Multipart extends Middleware {
       return;
     }
 
-    await new Promise<void>((resolve, reject) => {
+    request.body = await new Promise<FormData>((resolve, reject) => {
       const fd = new FormData();
+      const fail = (cause: Error): void => {
+        reject(
+          new BindenError(415, { message: "`busboy` internal error", cause }),
+        );
+      };
       const bb = busboy({ headers, ...this.#config })
-        .once("error", (cause) => {
-          const message = "`busboy` internal error";
-          reject(new BindenError(415, { message, cause }));
-        })
-        .once("close", () => {
-          request.body = fd;
-          resolve();
-        })
+        .once("error", fail)
+        .once("close", () => resolve(fd))
         .on("field", (name, value, { valueTruncated }) => {
           if (this.#throw_limits && valueTruncated) {
             reject(
@@ -87,6 +86,7 @@ export class Multipart extends Middleware {
         .on("file", (name, stream, { mimeType: type, filename }) => {
           const chunks: Buffer[] = [];
           stream
+            .once("error", fail)
             .once("close", () => {
               fd.append(name, new File(chunks, filename, { type }));
             })
@@ -120,9 +120,6 @@ export class Multipart extends Middleware {
             const cause = new Error("`busboy` reached parts limit ");
             const error = new BindenError(415, { cause });
             reject(error);
-          } else {
-            request.body = fd;
-            resolve();
           }
         });
       request.pipe(bb);
