@@ -46,6 +46,15 @@ local build of `binden`.
 HTTP tests use ports assigned by the operating system. To run a single
 suite, use `npm test -w binden` or another workspace name.
 
+Include the root workspace when installing a single package so npm also
+installs TypeScript and `tsx`. These commands build and test just the logger.
+
+```sh
+npm ci -w @binden/logger --include-workspace-root
+npm run build -w @binden/logger
+npm test -w @binden/logger
+```
+
 On the migration snapshot, `npm run release:check -- --upstream` compares
 imported source, tests, and fixtures with their original Git blobs.
 

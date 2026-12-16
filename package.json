@@ -17,7 +17,7 @@
   "scripts": {
     "prepare": "husky",
     "build": "npm run build --workspaces",
-    "test": "npm test --workspaces --if-present",
+    "test": "npm test --workspaces",
     "lint": "node scripts/check.mjs",
     "test:tooling": "node --test scripts/*.test.mjs",
     "release:plan": "node scripts/plan.mjs",

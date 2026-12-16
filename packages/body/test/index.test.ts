@@ -227,12 +227,11 @@ describe("BodyParser", () => {
 
   it("encoding", async () => {
     const expected = { message: "Hello World" };
-    const assert = (ct: Context): Promise<void> => {
-      deepEqual(ct.request.body, expected);
-      return ct.send();
-    };
-
-    app.use(new BodyParser(), assert);
+    let parsed: unknown;
+    app.use(new BodyParser(), (context) => {
+      parsed = context.request.body;
+      return context.send();
+    });
 
     const brotli = await brotliCompress(JSON.stringify(expected));
     const doubleGzip = await gzip(await gzip(brotli));
@@ -241,7 +240,8 @@ describe("BodyParser", () => {
     const ce = "br, x-gzip, gzip, deflate";
     const headers = { "Content-Encoding": ce, "Content-Type": ct_json };
     const response = await request(url, { method: "POST", body, headers });
-    ok(response.statusCode);
+    deepEqual(response.statusCode, 200);
+    deepEqual(parsed, expected);
     const text = await response.body.text();
     deepEqual(text, "");
   });

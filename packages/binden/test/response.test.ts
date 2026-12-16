@@ -7,6 +7,7 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import fastJSON from "fast-json-stringify";
 import fetch, { type RequestInit } from "node-fetch";
 
@@ -418,7 +419,7 @@ describe("BindenResponse", () => {
     deepStrictEqual(data, "");
 
     const headers = { "If-Modified-Since": lm };
-    const response2 = await fetchFile({ headers });
+    const response2 = await fetchFile({ method: "HEAD", headers });
     deepStrictEqual(response2.status, 304);
 
     const data2 = await response2.text();
@@ -546,7 +547,7 @@ describe("BindenResponse", () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response
-          .sendFile(filePath, file_stats)
+          .sendFile(pathToFileURL(filePath), file_stats)
           .catch(reject)
           .finally(() => response.end(resolve));
       });

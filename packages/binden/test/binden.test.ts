@@ -47,10 +47,6 @@ class ErrorMiddleware extends CustomMiddleware {
     super(params);
     this.#error = new BindenError(status, error_params);
   }
-  public get error(): BindenError {
-    return this.#error;
-  }
-  public run(context: Context | undefined): Promise<never>;
   public run(): Promise<never> {
     return Promise.reject(this.#error);
   }
@@ -455,15 +451,13 @@ describe("Binden", () => {
           });
         }
       }
-      class EM extends ErrorMiddleware {
-        public run(context?: Context): Promise<never> {
-          deepStrictEqual(context?.response.writableEnded, false);
-          deepStrictEqual(context.response.headersSent, true);
-          throw this.error;
-        }
-      }
-
-      app.use(new WM(), new EM());
+      let headersSent: boolean | undefined;
+      let writableEnded: boolean | undefined;
+      app.use(new WM(), ({ response }) => {
+        headersSent = response.headersSent;
+        writableEnded = response.writableEnded;
+        throw new BindenError(401);
+      });
 
       const response = await fetch(url);
 
@@ -472,6 +466,8 @@ describe("Binden", () => {
 
       const received = await response.text();
 
+      deepStrictEqual(headersSent, true);
+      deepStrictEqual(writableEnded, false);
       deepStrictEqual(received, message);
     });
 
@@ -492,14 +488,11 @@ describe("Binden", () => {
           });
         }
       }
-      class EM extends Middleware {
-        public run(context: Context): Promise<void> {
-          deepStrictEqual(context.response.writableEnded, true);
-          throw error;
-        }
-      }
-
-      app.use(new WM(), new EM());
+      let writableEnded: boolean | undefined;
+      app.use(new WM(), ({ response }) => {
+        writableEnded = response.writableEnded;
+        throw error;
+      });
 
       const response = await fetch(url);
 
@@ -508,6 +501,7 @@ describe("Binden", () => {
 
       const received = await response.text();
 
+      deepStrictEqual(writableEnded, true);
       deepStrictEqual(received, message);
     });
   });
