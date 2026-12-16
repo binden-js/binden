@@ -33,6 +33,8 @@ npm ci --strict-peer-deps
 npm run build
 npm test
 npm run test:tooling
+npm run coverage
+npm run test:examples
 ```
 
 All five workspaces share the root TypeScript compiler and
@@ -45,6 +47,12 @@ local build of `binden`.
 `tsx` to load TypeScript tests from `test/`, including nested directories.
 HTTP tests use ports assigned by the operating system. To run a single
 suite, use `npm test -w binden` or another workspace name.
+
+Coverage includes the TypeScript sources of each workspace. It requires 95%
+line and statement coverage, 90% branch coverage and 98% function coverage
+in each package. Add `check` after the language in a `ts` or `typescript` code
+fence to compile a standalone README example. The check compiles each block
+as a separate module and installs Pino and Winston in a temporary directory.
 
 Include the root workspace when installing a single package so npm also
 installs TypeScript and `tsx`. These commands build and test just the logger.

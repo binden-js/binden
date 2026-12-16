@@ -23,7 +23,7 @@ npm install @binden/body
 
 ## Usage
 
-```typescript
+```typescript check
 import { Binden, Router } from "binden";
 import bodyParser from "@binden/body";
 
@@ -43,7 +43,7 @@ app.createServer().listen(3000);
 Install `ajv` to use this example. Its JTD parser returns `undefined` when
 the input does not match the schema. The route handles that result explicitly.
 
-```typescript
+```typescript check
 import { Binden, Router } from "binden";
 import { Ajv, type JTDDataType } from "ajv/dist/jtd.js";
 import { BodyParser } from "@binden/body";

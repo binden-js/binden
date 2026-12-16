@@ -10,9 +10,11 @@ npm install @binden/compression
 
 ## Usage
 
-```typescript
+```typescript check
+import { Binden } from "binden";
 import Compression from "@binden/compression";
 
+const app = new Binden();
 app.use(Compression);
 ```
 

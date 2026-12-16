@@ -60,7 +60,7 @@ const secureServer = app.createSecureServer({ key, cert });
 This branch adds the `logger` option. Binden is silent by default.
 Pass any implementation of the `Logger` interface to enable logging.
 
-```typescript
+```typescript check
 import { Binden, type Logger } from "binden";
 
 export function createApp(logger: Logger) {
@@ -236,13 +236,13 @@ context.throw(402, { json: { error: "Payment Required" }, expose: true });
 
 Any middleware should be extended from the abstract `Middleware` class and implement the `.run()` method
 
-```typescript
+```typescript check
 import { randomInt } from "crypto";
 import { Middleware, Context } from "binden";
 
 export class MyMiddleware extends Middleware {
   public async run(context: Context): Promise<void> {
-    const randomNumber = await new Promise((resolve, reject) => {
+    const randomNumber = await new Promise<number>((resolve, reject) => {
       randomInt(1, 100, (error, n) => {
         if (error) {
           reject(error);
@@ -266,7 +266,7 @@ export class MyMiddleware extends Middleware {
 
 - `.disabled` - One can disable a middleware at any time
 
-```typescript
+```typescript check
 import { Middleware, Context } from "binden";
 
 export class MyMiddleware1 extends Middleware {
@@ -292,7 +292,7 @@ export class MyMiddleware2 extends Middleware {
 
 - `.ignore_errors` - ignore errors from `await this.run(context)`
 
-```typescript
+```typescript check
 import { Middleware, Context } from "binden";
 
 export class MyMiddleware1 extends Middleware {
@@ -356,10 +356,10 @@ export class MyMiddleware extends Middleware {
 
 Simple usage with `http`
 
-```typescript
+```typescript check
 import { createServer } from "http";
 import { BindenRequest } from "binden";
-server = createServer({ IncomingMessage: BindenRequest });
+export const server = createServer({ IncomingMessage: BindenRequest });
 ```
 
 - `.header()` - get a header by name
@@ -404,10 +404,10 @@ const query = { ...parse(this.URL.search.substring(1)) };
 
 Simple usage with `http`
 
-```typescript
+```typescript check
 import { createServer } from "http";
 import { BindenResponse } from "binden";
-server = createServer({ ServerResponse: BindenResponse });
+export const server = createServer({ ServerResponse: BindenResponse });
 ```
 
 - `.cookies` - The `.send()` method will add cookies to the response

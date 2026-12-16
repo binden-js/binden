@@ -42,7 +42,12 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci --strict-peer-deps
       - run: npm run build
-      - run: npm test
+      - if: matrix.node != 24
+        run: npm test
+      - if: matrix.node == 24
+        run: npm run coverage
+      - if: matrix.node == 24
+        run: npm run test:examples
 
   windows:
     runs-on: windows-latest
