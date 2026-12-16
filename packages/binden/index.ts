@@ -1,4 +1,8 @@
-export * from "./src/headers/accept-encoding.js";
+export {
+  AcceptEncoding,
+  type IAcceptEncodings,
+  type IAcceptEncoding,
+} from "./src/headers/accept-encoding.js";
 export * from "./src/headers/authorization.js";
 export * from "./src/headers/content-encoding.js";
 export * from "./src/headers/content-range.js";

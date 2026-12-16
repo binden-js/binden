@@ -118,7 +118,11 @@ export class BindenResponse<
       this.#vary();
       this.#encodings = undefined;
     }
-    return !!this.#input;
+    if (!this.#input) return false;
+    // An explicit end() has handed the last bytes to the encoder. Let it
+    // flush even if dispatch subsequently reaches the end of the stack.
+    if (!this.#input.writableEnded) this.destroy();
+    return true;
   }
 
   #select(status: number): Encoding[] {
@@ -191,13 +195,17 @@ export class BindenResponse<
       }
       this.#vary();
       if (
-        !this.#empty &&
         this.req.method !== "HEAD" &&
         status >= 200 &&
         status !== 204 &&
         status !== 304
       ) {
         layers = this.#select(status);
+        if (this.#empty) {
+          layers = [];
+          if (this.hasHeader("Content-Encoding"))
+            this.removeHeader("Content-Encoding");
+        }
         if (layers.length) {
           this.removeHeader("Content-Length");
           this.setHeader(
@@ -251,7 +259,7 @@ export class BindenResponse<
         data == null ||
         data === "" ||
         (data instanceof Uint8Array && !data.length);
-      if (!this.#empty) this.writeHead(this.statusCode);
+      this.writeHead(this.statusCode);
     }
     if (!this.#input)
       return super.end(chunk, encoding as BufferEncoding, callback);
@@ -307,8 +315,13 @@ export class BindenResponse<
         try {
           // Wait for data before committing, so an open/read failure can still
           // become an HTTP error. Pipe straight to the stream that owns drain.
-          if (this.#encodings && !this.headersSent && source!.readableLength) {
-            this.flushHeaders();
+          if (this.#encodings && !this.headersSent) {
+            if (source!.readableLength) this.flushHeaders();
+            else {
+              source!.resume();
+              this.end();
+              return;
+            }
           }
           source!.pipe(this.#input ?? this);
         } catch (error) {
