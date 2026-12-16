@@ -1,7 +1,7 @@
 /* eslint-disable init-declarations */
 import { deepEqual, ok, fail, throws } from "node:assert/strict";
 import { once } from "node:events";
-import type { Server } from "node:http";
+import { request as httpRequest, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
@@ -111,6 +111,66 @@ describe("BodyParser", () => {
     }
     await promise;
   });
+
+  for (const [part, option] of [
+    ["JSON", ""],
+    ["gzip", "gzip"],
+    ["layered", "br, gzip"],
+  ] as const) {
+    it(`settles an interrupted ${part} upload and removes its listeners`, async () => {
+      const reading = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<Context>();
+      let calls = 0;
+      app.use(
+        async (ct: Context) => {
+          ct.request.once("data", () => reading.resolve());
+          try {
+            await new BodyParser().run(ct);
+          } finally {
+            settled.resolve(ct);
+          }
+        },
+        () => {
+          calls++;
+        },
+      );
+      const client = httpRequest(url, {
+        method: "POST",
+        headers: { "content-type": ct_json, "content-encoding": option },
+      });
+      client.on("error", () => {});
+      client.write(option ? Buffer.from([0x1f]) : '{"partial":');
+      await reading.promise;
+      client.destroy();
+      const ct = await settled.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      deepEqual(ct.request.body, undefined);
+      deepEqual(calls, 0);
+      for (const event of ["data", "end", "error", "close"]) {
+        deepEqual(ct.request.listenerCount(event), 0, event);
+      }
+    });
+  }
+
+  for (const encoding of ["identity", "gzip"]) {
+    it(`removes request listeners after a successful ${encoding} upload`, async () => {
+      let remaining: number[] = [];
+      app.use(new BodyParser(), (ct: Context) => {
+        remaining = ["data", "error", "close"].map((event) =>
+          ct.request.listenerCount(event),
+        );
+        return ct.send();
+      });
+      const response = await request(url, {
+        method: "POST",
+        body: encoding === "identity" ? "{}" : await gzip("{}"),
+        headers: { "Content-Type": ct_json, "Content-Encoding": encoding },
+      });
+      await response.body.text();
+      deepEqual(response.statusCode, 200);
+      deepEqual(remaining, [0, 0, 0]);
+    });
+  }
 
   it("JSON", async () => {
     const expected = { message: "Hello World" };

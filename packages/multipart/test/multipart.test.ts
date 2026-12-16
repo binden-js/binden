@@ -26,6 +26,47 @@ describe("Multipart", () => {
     await closed;
   });
 
+  for (const [part, option] of [
+    ["field", ""],
+    ["file", '; filename="file.txt"'],
+  ] as const) {
+    it(`settles an interrupted multipart ${part} upload and removes its listeners`, async () => {
+      const reading = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<Context>();
+      let calls = 0;
+      app.use(
+        async (ct: Context) => {
+          ct.request.once("data", () => reading.resolve());
+          try {
+            await new Multipart().run(ct);
+          } finally {
+            settled.resolve(ct);
+          }
+        },
+        () => {
+          calls++;
+        },
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      });
+      client.on("error", () => {});
+      client.write(
+        `--x\r\nContent-Disposition: form-data; name="part"${option}\r\n\r\npartial`,
+      );
+      await reading.promise;
+      client.destroy();
+      const ct = await settled.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      deepEqual(ct.request.body, undefined);
+      deepEqual(calls, 0);
+      for (const event of ["data", "end", "error", "close"]) {
+        deepEqual(ct.request.listenerCount(event), 0, event);
+      }
+    });
+  }
+
   it("Skips when method is `GET`", async () => {
     const message = { success: true };
     const assert = async (ct: Context): Promise<void> => {
@@ -112,25 +153,43 @@ describe("Multipart", () => {
     deepEqual(data, "");
   });
 
-  it("Skips when `multipart/form-data` is missing `boundary`", async () => {
-    const body = "Hello World";
-    const form_data = "multipart/form-data";
-    const assert = async (ct: Context): Promise<void> => {
-      deepEqual(ct.request.headers["content-type"], form_data);
-      ok(typeof ct.request.body === "undefined");
-      await ct.send();
-    };
+  for (const suffix of [
+    "",
+    "; boundary=",
+    '; boundary=""',
+    '; boundary="abc',
+    "; boundary=x; bad",
+    "; boundary=x; boundary=y",
+    '; boundary="bad;"',
+    "; boundary=" + "a".repeat(71),
+  ]) {
+    it("rejects invalid multipart parameters " + suffix, async () => {
+      app.use(multipart(), (ct: Context) => ct.send());
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "multipart/form-data" + suffix },
+        body: "--x--\r\n",
+      });
+      await res.text();
+      deepEqual(res.status, 415);
+    });
+  }
 
-    app.use(multipart(), assert);
-
+  it("accepts boundary after quoted parameters and escaped characters", async () => {
+    app.use(multipart(), (ct: Context) => {
+      ok(ct.request.body instanceof FormData);
+      return ct.json([...ct.request.body.entries()]);
+    });
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": form_data },
-      body,
+      headers: {
+        "Content-Type":
+          'Multipart/Form-Data; note="a;\\"b"; charset=utf-8; Boundary="x=y"',
+      },
+      body: '--x=y\r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--x=y--\r\n',
     });
-    const data = (await response.text()) as unknown;
     deepEqual(response.status, 200);
-    deepEqual(data, "");
+    deepEqual(await response.json(), [["field", "value"]]);
   });
 
   it("Parses body as `FormData`", async () => {
@@ -159,9 +218,13 @@ describe("Multipart", () => {
       ok(context.request.content_type.boundary !== null);
       const { body: actual } = context.request;
       ok(actual instanceof FormData);
-      deepEqual(actual, body);
-      for (const key in actual.keys()) {
-        deepEqual(actual.getAll(key), body.getAll(key));
+      deepEqual([...actual.keys()], [...body.keys()]);
+      for (const key of new Set(actual.keys())) {
+        const values = (form: FormData) =>
+          form
+            .getAll(key)
+            .map((item) => (typeof item === "string" ? item : item.name));
+        deepEqual(values(actual), values(body));
       }
       const [actual_file11, actual_file12] = actual.getAll("file1") as File[];
       deepEqual(actual_file11.name, file11.name);
@@ -545,4 +608,33 @@ describe("Multipart", () => {
         });
     });
   }
+
+  it("preserves wire order across files and fields with repeated names", async () => {
+    const body = new FormData();
+    body.append("item", new File(["one"], "a.txt"));
+    body.append("item", "field");
+    body.append("item", new File(["two"], "b.txt"));
+    body.append("other", "last");
+    let parsed: unknown;
+    app.use(multipart(), (ct: Context) => {
+      parsed = ct.request.body;
+      return ct.send();
+    });
+    const response = await fetch(url, { method: "POST", body });
+    await response.text();
+    deepEqual(response.status, 200);
+    ok(parsed instanceof FormData);
+    deepEqual(
+      [...parsed.entries()].map(([name, value]) => [
+        name,
+        typeof value === "string" ? value : value.name,
+      ]),
+      [
+        ["item", "a.txt"],
+        ["item", "field"],
+        ["item", "b.txt"],
+        ["other", "last"],
+      ],
+    );
+  });
 });
