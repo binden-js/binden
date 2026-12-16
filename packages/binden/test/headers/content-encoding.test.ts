@@ -1,7 +1,7 @@
-import { deepStrictEqual } from "node:assert";
+import { deepStrictEqual, throws } from "node:assert";
 import { describe, it } from "node:test";
 
-import { ContentEncoding } from "../../index.js";
+import { BindenError, ContentEncoding } from "../../index.js";
 
 describe("ContentEncoding", () => {
   it("constructor", () => {
@@ -14,7 +14,7 @@ describe("ContentEncoding", () => {
   it("ContentEncoding.fromString()", () => {
     deepStrictEqual(ContentEncoding.fromString(), []);
     deepStrictEqual(ContentEncoding.fromString(""), []);
-    const input = " x-gzip , br , deflate , ignored ";
+    const input = " X-GZIP , Br , identity, DEFLATE ";
     const parsed = ContentEncoding.fromString(input);
     deepStrictEqual(parsed.length, 3);
 
@@ -26,5 +26,18 @@ describe("ContentEncoding", () => {
 
     deepStrictEqual(parsed[2].encoding, "x-gzip");
     deepStrictEqual(parsed[2].toString(), "x-gzip");
+  });
+
+  it("rejects the entire list on an unknown content coding", () => {
+    deepStrictEqual(ContentEncoding.fromString(" IDENTITY "), []);
+    deepStrictEqual(ContentEncoding.fromString("COMPRESS").map(String), [
+      "compress",
+    ]);
+    for (const value of ["unknown", "unknown, gzip", "gzip, unknown"]) {
+      throws(
+        () => ContentEncoding.fromString(value),
+        (error) => error instanceof BindenError && error.status === 415,
+      );
+    }
   });
 });

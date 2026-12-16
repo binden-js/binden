@@ -13,6 +13,8 @@ and any combination of the following [encodings](https://developer.mozilla.org/e
 - `gzip`
 - `deflate`
 
+Coding names are case-insensitive. The parser decodes in reverse order and skips `identity`. For supported media types, an unsupported coding anywhere in the list returns HTTP 415 before the application parser runs.
+
 ## Installation
 
 ```bash

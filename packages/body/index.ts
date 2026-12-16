@@ -1,4 +1,4 @@
-import { finished } from "node:stream";
+import { finished, type Readable } from "node:stream";
 import { createInflate, createGunzip, createBrotliDecompress } from "node:zlib";
 import {
   BindenError,
@@ -9,8 +9,6 @@ import {
   ct_json,
   ct_form,
 } from "binden";
-
-import type { Duplex, Readable } from "stream";
 
 export type IBodyContentType = typeof ct_form | typeof ct_json | typeof ct_text;
 
@@ -47,7 +45,7 @@ export class BodyParser<T = unknown> extends Middleware {
       return;
     }
 
-    const { content_type, content_encoding } = request;
+    const { content_type } = request;
 
     const type = content_type?.type ?? null;
 
@@ -56,46 +54,58 @@ export class BodyParser<T = unknown> extends Middleware {
       return;
     }
 
-    const streams: [string, Duplex][] = [];
+    const decoders = request.content_encoding.map(({ encoding }) => {
+      if (encoding === "gzip" || encoding === "x-gzip") return createGunzip;
+      if (encoding === "deflate") return createInflate;
+      if (encoding === "br") return createBrotliDecompress;
+      log.debug("Unsupported encoding", { encoding });
+      throw new BindenError(415);
+    });
 
-    for (const { encoding } of content_encoding) {
-      if (encoding === "gzip" || encoding === "x-gzip") {
-        streams.push([encoding, createGunzip()]);
-      } else if (encoding === "deflate") {
-        streams.push([encoding, createInflate()]);
-      } else if (encoding === "br") {
-        streams.push([encoding, createBrotliDecompress()]);
-      } else {
-        log.debug("Unsupported encoding", { encoding });
-        throw new BindenError(415);
+    const streams = decoders.map((create) => create());
+    const output = streams.at(-1) ?? request;
+    const chunks: Buffer[] = [];
+    const collect = (chunk: Buffer): void => {
+      chunks.push(chunk);
+    };
+    const cleanup: (() => void)[] = [];
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // A decoder can still be flushing when the incoming request closes
+        // normally. Only the final readable signals a complete body.
+        const watch = (stream: Readable): void => {
+          cleanup.push(
+            finished(stream, (error) => {
+              if (error) reject(error);
+              else if (stream === output) resolve();
+            }),
+          );
+        };
+        watch(request);
+        let upstream: Readable = request;
+        for (const decoder of streams) {
+          watch(decoder);
+          upstream.pipe(decoder);
+          upstream = decoder;
+        }
+        output.on("data", collect);
+      });
+    } catch (error) {
+      log.debug("Reading request body failed", { error });
+      throw new BindenError(415, { cause: error });
+    } finally {
+      output.off("data", collect);
+      for (const stop of cleanup) stop();
+      let upstream: Readable = request;
+      for (const decoder of streams) {
+        upstream.unpipe(decoder);
+        decoder.destroy();
+        upstream = decoder;
       }
     }
 
-    const body = await new Promise<string>((resolve, reject) => {
-      let { request: stream } = context as { request: Readable };
-
-      for (const [encoding, decompresser] of streams) {
-        decompresser.once("error", (error) => {
-          log.debug("Decoding failed", { error, encoding });
-          reject(new BindenError(415, { cause: error }));
-        });
-        stream.pipe(decompresser);
-        stream = decompresser;
-      }
-
-      const chunks: Buffer[] = [];
-
-      stream.on("data", (data: Buffer) => chunks.push(data));
-
-      finished(stream, (error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve(Buffer.concat(chunks).toString());
-        }
-      });
-    });
-
+    const body = Buffer.concat(chunks).toString();
     try {
       request.body =
         type === ct_json

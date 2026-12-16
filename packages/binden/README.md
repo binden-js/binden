@@ -537,6 +537,8 @@ const authorization = Authorization.fromString(request.headers.authorization);
 
 - [Content-Encoding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Encoding)
 
+`ContentEncoding.fromString()` returns codings in decoding order, skipping `identity`. An unknown coding raises `BindenError(415)` for the entire list.
+
 ```typescript
 import { ContentEncoding } from "binden";
 
