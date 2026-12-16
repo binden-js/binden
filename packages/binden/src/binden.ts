@@ -237,11 +237,9 @@ export class Binden {
   #errorHandler(context: Context, error: unknown): void {
     const { response, log } = context;
     if (response.writableEnded || response.destroyed) return;
-    if (response[resetEncoding]()) {
-      response.destroy();
-      return;
-    }
+    if (response[resetEncoding]()) return;
     if (!response.headersSent) {
+      response.statusMessage = "";
       for (const header of [
         "Content-Length",
         "Content-Encoding",
