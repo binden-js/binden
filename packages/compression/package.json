@@ -16,9 +16,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "coverage": "c8 npm test",
+    "coverage": "c8 --config ../../.c8rc.json npm test",
     "docs:build": "typedoc",
-    "postcoverage": "c8 report --reporter=lcov",
     "postdocs:build": "prettier -c -w docs",
     "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\"",
     "prebuild": "node ../../scripts/clean.mjs"
@@ -50,7 +49,6 @@
     "binden": "^4.0.0"
   },
   "devDependencies": {
-    "c8": "11.0.0",
     "undici": "8.3.0"
   },
   "publishConfig": {

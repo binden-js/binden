@@ -19,7 +19,8 @@
     "docs:build": "typedoc",
     "postdocs:build": "prettier -c -w ./docs",
     "prebuild": "node ../../scripts/clean.mjs",
-    "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\""
+    "test": "node --import tsx --test --test-timeout=10000 \"test/**/*.test.ts\"",
+    "coverage": "c8 --config ../../.c8rc.json npm test"
   },
   "repository": {
     "type": "git",
