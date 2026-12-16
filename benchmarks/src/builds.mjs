@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -58,8 +58,23 @@ export function prepare(base, head) {
   try {
     const builds = [];
     if (base) {
+      if (
+        /^[0-9a-f]{40}$/.test(base) &&
+        spawnSync("git", ["cat-file", "-e", base + "^{commit}"], { cwd: root })
+          .status !== 0
+      )
+        return {
+          builds,
+          clean,
+          unavailable: "Base commit is unavailable in the checkout",
+        };
       const previous = build("before", base);
-      if (!previous) return { builds, clean };
+      if (!previous)
+        return {
+          builds,
+          clean,
+          unavailable: "Base predates the five workspaces",
+        };
       builds.push({ name: "binden", label: "before", ...previous });
     }
     const candidate = build("after", head);

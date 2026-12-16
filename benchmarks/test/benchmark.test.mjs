@@ -6,7 +6,6 @@ import {
   order,
   microSeries,
   series,
-  metrics,
   bounded,
   startChild,
   preflight,
@@ -27,7 +26,9 @@ test("medians, thresholds, direction and dispersion", () => {
   for (const [value, status] of [
     [80, "Major regression"],
     [90, "Regression"],
-    [91, "Stable"],
+    [91, "Watch"],
+    [95, "Watch"],
+    [96, "Stable"],
     [100, "Stable"],
     [109, "Stable"],
     [110, "Improvement"],
@@ -144,31 +145,6 @@ test("paired rotation and cleanup on startup or measurement failures", async () 
   await assert.rejects(startChild("./scenarios.mjs", process.cwd()), /exited/);
 });
 
-test("allow expected 404 only, reject failed or empty samples", () => {
-  const row = {
-    duration: 2,
-    requests: { total: 10 },
-    latency: {},
-    throughput: { total: 42 },
-    statusCodeStats: { 404: { count: 10 } },
-  };
-  const cpu = { user: 0, system: 0 };
-  const parse = (changes = {}, code = 404) =>
-    metrics({ ...row, ...changes }, code, cpu, { user: 80, system: 20 });
-  assert.equal(parse().rps, 5);
-  assert.equal(parse().cpu, 10);
-  assert.throws(() => parse({}, 200));
-  for (const invalid of [
-    { errors: 1 },
-    { timeouts: 1 },
-    { mismatches: 1 },
-    { requests: { total: 0 } },
-    { duration: 0 },
-    { statusCodeStats: { 404: { count: 9 }, 200: { count: 1 } } },
-  ])
-    assert.throws(() => parse(invalid));
-});
-
 test("preflight validates shape and body before accepting load", async (t) => {
   const server = createServer((req, res) => res.end("wrong"));
   t.after(() => {
@@ -185,7 +161,7 @@ test("preflight validates shape and body before accepting load", async (t) => {
 
 test("scenario IDs, sizes, and reference coverage", () => {
   assert.equal(new Set(scenarios.map((s) => s.id)).size, scenarios.length);
-  assert.equal(scenarios.filter((s) => !s.extended).length, 11);
+  assert.equal(scenarios.filter((s) => !s.extended).length, 17);
   for (const [name, size] of [
     ["json-1k", 1024],
     ["json-64k", 65536],
@@ -218,14 +194,31 @@ test("node control serves expected empty 404s through both workers", async (t) =
   });
   assert.ok(row.n > 0 && row.cpu > 0 && row.rps > 0);
   assert.equal(row.status, 404);
-  for (const key of ["p50", "p90", "p97_5", "p99", "mib"])
+  for (const key of ["p50", "p90", "p95", "p97_5", "p99", "mib"])
     assert.ok(Number.isFinite(row[key]), key);
+});
+
+test("separate allocation profile counts completed requests and sampled sites", async (t) => {
+  const client = await httpServer(
+    { name: "node", label: "node", root: process.cwd() },
+    scenarios[0],
+  );
+  t.after(() => client.stop());
+  const profile = await client.profile({
+    warmup: 0.2,
+    duration: 0.3,
+    load: { connections: 4, pipelining: 1, workers: 2 },
+  });
+  assert.ok(profile.requests > 0 && profile.sites.length > 0);
+  assert.ok(profile.bytes > 0);
+  assert.equal(profile.bytesPerRequest, profile.bytes / profile.requests);
 });
 
 test("HEAD preflight sends a keep-alive request and rejects a closing server", async (t) => {
   const received = [];
   const server = createServer((req, res) => {
     received.push([req.method, req.headers.connection]);
+    res.setHeader("Content-Length", 0);
     if (received.length > 1) res.setHeader("Connection", "close");
     res.end();
   });

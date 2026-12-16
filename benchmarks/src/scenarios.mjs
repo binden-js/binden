@@ -12,6 +12,7 @@ function add(id, options = {}) {
     method: "GET",
     status: 200,
     expected: hello,
+    contentType: options.json ? "application/json" : undefined,
     ...options,
   });
 }
@@ -74,17 +75,15 @@ add("form", {
   expected: "example",
 });
 add("multipart", {
-  ...more,
   method: "POST",
   headers: { "content-type": "multipart/form-data; boundary=binden" },
   body: '--binden\r\nContent-Disposition: form-data; name="field"\r\n\r\nexample\r\n--binden--\r\n',
   expected: "example",
 });
-for (const id of ["buffer", "readable"]) add(id, { ...more, expected: text });
-add("file", { ...more, expected: readFileSync(file, "utf8") });
+for (const id of ["buffer", "readable"]) add(id, { expected: text });
+add("file", { expected: readFileSync(file, "utf8") });
 for (const encoding of ["gzip", "br"])
   add(encoding, {
-    ...more,
     encoding,
     headers: { "accept-encoding": encoding },
     expected: text,

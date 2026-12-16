@@ -2,45 +2,55 @@ name: Benchmark
 
 on:
   pull_request:
+    branches: [main, next, "codex/**"]
+  push:
     branches: [main, next]
 
 permissions:
   contents: read
 
 concurrency:
-  group: benchmark-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: benchmark-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   performance:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24.24.0
-      - name: Install isolated load generator
+      - name: Record requested revisions
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mkdir -p benchmarks/results
+          printf '%s %s %s\n' "$GITHUB_EVENT_NAME" "$BEFORE" "$GITHUB_SHA" > benchmarks/results/event.txt
+      - name: Check tooling and format
         run: |
           test "$(npm --version)" = 11.21.3
-          npm ci --prefix benchmarks --ignore-scripts --omit=dev --strict-peer-deps --no-audit --no-fund
+          npm ci --ignore-scripts --strict-peer-deps --no-audit --no-fund
+          npm exec --no -- prettier --check 'benchmarks/src/**/*.mjs' 'benchmarks/test/**/*.mjs' benchmarks/README.md benchmarks/package.json .github/workflows/benchmark.yml
+      - name: Audit the benchmark lockfile
+        working-directory: benchmarks
+        run: node ../scripts/audit.mjs results/audit
       - name: Test benchmark tooling
-        run: npm run benchmark:test
-      - name: Compare base and prospective merge
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          test "$(git rev-parse HEAD^1)" = "$BASE"
-          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
-          npm run benchmark -- --ci --base "$BASE" --head "$GITHUB_SHA"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          set -o pipefail
+          npm run benchmark:test 2>&1 | tee benchmarks/results/tests.log
+      - name: Measure the change
+        run: npm run benchmark -- --ci
+      - name: Preserve results and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: benchmark-results
           path: benchmarks/results/
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: error

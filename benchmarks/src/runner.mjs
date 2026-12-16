@@ -1,23 +1,8 @@
-import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { request } from "node:http";
-import { fileURLToPath } from "node:url";
-import autocannon from "autocannon";
-
-export async function bounded(promise, ms, label) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(label + " timed out")), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+import { preflight } from "./client.mjs";
+import { bounded, loadClient } from "./load.mjs";
+export { preflight, bounded };
 
 export async function startChild(entry, root, args = []) {
   const child = fork(new URL(entry, import.meta.url), args, {
@@ -49,125 +34,46 @@ export async function startChild(entry, root, args = []) {
     }
   };
   async function stop() {
+    const premature =
+      !child.connected || child.exitCode !== null || child.signalCode !== null;
     if (child.connected) child.disconnect();
+    let exit;
     try {
-      await bounded(closed, 1500, "Child shutdown");
-    } catch {
+      exit = await bounded(closed, 1500, "Child shutdown");
+    } catch (e) {
       child.kill("SIGKILL");
       await bounded(closed, 1500, "Forced shutdown");
+      throw e;
     }
+    const [code, signal] = exit;
+    if (premature || code !== 0 || signal)
+      throw new Error("Benchmark process exited: " + (signal ?? code));
   }
   try {
     return { ready: await read(), read, stop };
   } catch (error) {
-    await stop();
+    await stop().catch(() => {});
     throw error;
   }
 }
 
-export async function preflight(url, s) {
-  // Node fetch forces Connection: close on HEAD, even with an explicit header.
-  // Match autocannon's keep-alive request when checking this method.
-  if (s.method === "HEAD") {
-    const req = request(url, {
-      method: s.method,
-      headers: s.headers,
-      signal: AbortSignal.timeout(5000),
-    });
-    const response = once(req, "response");
-    req.end();
-    const [res] = await response;
-    let bytes = 0;
-    for await (const chunk of res) bytes += chunk.length;
-    assert.equal(res.statusCode, s.status, s.id + " status");
-    assert.notEqual(res.headers.connection, "close", "Keep-alive required");
-    assert.equal(bytes, 0, "HEAD must have no body");
-    return;
-  }
-  const response = await fetch(url, {
-    method: s.method,
-    headers: s.headers,
-    body: s.body,
-    signal: AbortSignal.timeout(5000),
-    redirect: "error",
-  });
-  assert.equal(response.status, s.status, s.id + " status");
-  assert.notEqual(
-    response.headers.get("connection"),
-    "close",
-    "Keep-alive required",
-  );
-  if (s.json)
-    assert.match(
-      response.headers.get("content-type") ?? "",
-      /^application\/json\b/i,
-    );
-  if (s.encoding)
-    assert.equal(response.headers.get("content-encoding"), s.encoding);
-  assert.ok(
-    (await response.text()) === s.expected,
-    s.id + " response body differs",
-  );
-}
-
-export function metrics(result, status, before, after) {
-  const {
-    duration,
-    errors,
-    timeouts,
-    mismatches,
-    statusCodeStats,
-    latency,
-    requests,
-    throughput,
-  } = result;
-  const n = requests.total;
-  if (
-    !(duration > 0 && n > 0) ||
-    errors ||
-    timeouts ||
-    mismatches ||
-    statusCodeStats[status]?.count !== n ||
-    Object.keys(statusCodeStats).length !== 1
-  ) {
-    throw new Error(
-      "Invalid HTTP sample " +
-        JSON.stringify({
-          duration,
-          n,
-          status,
-          errors,
-          timeouts,
-          mismatches,
-          statusCodeStats,
-        }),
-    );
-  }
-  return {
-    duration,
-    n,
-    errors,
-    timeouts,
-    mismatches,
-    status,
-    rps: n / duration,
-    cpu: (after.user - before.user + after.system - before.system) / n,
-    mib: throughput.total / duration / 1048576,
-    p50: latency.p50,
-    p90: latency.p90,
-    p97_5: latency.p97_5,
-    p99: latency.p99,
-  };
-}
-
 export async function httpServer(subject, s) {
+  if (
+    subject.name === "binden" &&
+    s.expected &&
+    !s.json &&
+    !["file", "readable"].includes(s.id)
+  )
+    s = { ...s, contentType: "text/plain" };
   const child = await startChild("./server.mjs", subject.root, [
     subject.name,
     s.id,
   ]);
   const url = "http://127.0.0.1:" + child.ready + s.path;
+  let reference;
+  const loads = new Map();
   try {
-    await preflight(url, s);
+    reference = await preflight(url, s);
   } catch (error) {
     await child.stop();
     throw new Error(subject.label + " " + s.id + " preflight failed", {
@@ -175,47 +81,37 @@ export async function httpServer(subject, s) {
     });
   }
   return {
-    stop: child.stop,
-    async measure(duration, load) {
-      const before = await child.read("cpu");
-      const run = autocannon({
-        ...load,
-        url,
-        duration,
-        timeout: 5,
-        method: s.method,
-        headers: s.headers ?? {},
-        body: s.body,
-        ...(s.encoding
-          ? {}
-          : s.expected === ""
-            ? {
-                verifyBody: fileURLToPath(
-                  new URL("./empty.cjs", import.meta.url),
-                ),
-              }
-            : { expectBody: s.expected }),
-      });
+    async stop() {
       try {
-        const result = await bounded(
-          run,
-          duration * 1000 + 10000,
-          "autocannon",
-        );
-        const sample = metrics(
-          result,
-          s.status,
-          before,
-          await child.read("cpu"),
-        );
-        if (s.encoding) await preflight(url, s);
-        return sample;
-      } catch (error) {
-        run.stop();
-        throw new Error(subject.label + " " + s.id + " measurement failed", {
-          cause: error,
-        });
+        await Promise.all([...loads.values()].map((l) => l.stop()));
+      } finally {
+        await child.stop();
       }
+    },
+    async profile(settings) {
+      await this.measure(settings.warmup, settings.load);
+      await child.read("start-sampling");
+      const { n, drained } = await this.measure(
+        settings.duration,
+        settings.load,
+      );
+      const { bytes, sites } = await child.read("stop-sampling");
+      return {
+        requests: n + drained,
+        bytes,
+        bytesPerRequest: bytes / (n + drained),
+        sites,
+      };
+    },
+    async measure(duration, settings) {
+      if (!loads.has(settings.workers))
+        loads.set(
+          settings.workers,
+          await loadClient(url, s, reference, settings, () =>
+            child.read("cpu"),
+          ),
+        );
+      return loads.get(settings.workers).measure(duration);
     },
   };
 }
@@ -265,4 +161,25 @@ export async function microSeries(builds, id, settings, open = startChild) {
     rows.push(row);
   }
   return rows;
+}
+
+// Keep the server and the total number of connections fixed. Change only the
+// number of load workers. Run a fresh server for every confirmation series.
+export async function controlSeries(build, scenario, settings) {
+  const server = await httpServer(build, scenario);
+  try {
+    return await series(
+      [
+        { label: "before", workers: 2 },
+        { label: "after", workers: 4 },
+      ],
+      ({ workers }) => ({
+        measure: (duration, load) =>
+          server.measure(duration, { ...load, workers }),
+      }),
+      { ...settings, rounds: 6, duration: 3 },
+    );
+  } finally {
+    await server.stop();
+  }
 }
