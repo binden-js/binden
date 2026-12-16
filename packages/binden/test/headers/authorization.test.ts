@@ -58,6 +58,13 @@ describe("Authorization", () => {
         type.toUpperCase(),
         mixed,
       ]) {
+        for (const value of [scheme, "  " + scheme + "   "]) {
+          const bare = Authorization.fromString(value);
+          ok(bare);
+          deepStrictEqual(bare.type, type);
+          deepStrictEqual(bare.credentials, null);
+          deepStrictEqual(bare.toString(), type);
+        }
         const parsed = Authorization.fromString(`${scheme} ${credentials}`);
         ok(parsed, scheme);
         deepStrictEqual(parsed.type, type);

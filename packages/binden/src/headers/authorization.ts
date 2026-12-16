@@ -58,7 +58,8 @@ export class Authorization implements IAuthorization {
       return null;
     }
 
-    const credentials = index === -1 ? "" : value.slice(index + 1).trimStart();
+    const credentials =
+      index === -1 ? null : value.slice(index + 1).trimStart();
     return new Authorization({ type, credentials });
   }
 
