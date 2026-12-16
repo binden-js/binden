@@ -200,9 +200,13 @@ describe("Multipart", () => {
       ok(context.request.content_type.boundary !== null);
       const { body: actual } = context.request;
       ok(actual instanceof FormData);
-      deepEqual(actual, body);
-      for (const key in actual.keys()) {
-        deepEqual(actual.getAll(key), body.getAll(key));
+      deepEqual([...actual.keys()], [...body.keys()]);
+      for (const key of new Set(actual.keys())) {
+        const values = (form: FormData) =>
+          form
+            .getAll(key)
+            .map((item) => (typeof item === "string" ? item : item.name));
+        deepEqual(values(actual), values(body));
       }
       const [actual_file11, actual_file12] = actual.getAll("file1") as File[];
       deepEqual(actual_file11.name, file11.name);
@@ -586,4 +590,33 @@ describe("Multipart", () => {
         });
     });
   }
+
+  it("preserves wire order across files and fields with repeated names", async () => {
+    const body = new FormData();
+    body.append("item", new File(["one"], "a.txt"));
+    body.append("item", "field");
+    body.append("item", new File(["two"], "b.txt"));
+    body.append("other", "last");
+    let parsed: unknown;
+    app.use(multipart(), (ct: Context) => {
+      parsed = ct.request.body;
+      return ct.send();
+    });
+    const response = await fetch(url, { method: "POST", body });
+    await response.text();
+    deepEqual(response.status, 200);
+    ok(parsed instanceof FormData);
+    deepEqual(
+      [...parsed.entries()].map(([name, value]) => [
+        name,
+        typeof value === "string" ? value : value.name,
+      ]),
+      [
+        ["item", "a.txt"],
+        ["item", "field"],
+        ["item", "b.txt"],
+        ["other", "last"],
+      ],
+    );
+  });
 });

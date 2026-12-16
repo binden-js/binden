@@ -67,7 +67,10 @@ export class Multipart extends Middleware {
 
     const bb = busboy({ headers, ...this.#config });
     const files = new Set<Readable>();
-    const fd = new FormData();
+    const parts: [
+      string,
+      string | { chunks: Buffer[]; filename: string; type: string },
+    ][] = [];
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const fail = (cause: Error): void =>
       reject(new BindenError(415, { cause }));
@@ -83,17 +86,15 @@ export class Multipart extends Middleware {
       .once("finish", resolve)
       .on("field", (name, value, { valueTruncated }) => {
         if (valueTruncated) limit("fieldSize");
-        fd.append(name, value);
+        parts.push([name, value]);
       })
       .on("file", (name, stream, { mimeType: type, filename }) => {
         const chunks: Buffer[] = [];
+        parts.push([name, { chunks, filename, type }]);
         files.add(stream);
         stream
           .once("error", fail)
-          .once("end", () => {
-            files.delete(stream);
-            fd.append(name, new File(chunks, filename, { type }));
-          })
+          .once("end", () => files.delete(stream))
           .on("data", (chunk: Buffer) => chunks.push(chunk))
           .once("limit", () => limit("fileSize"));
       })
@@ -104,6 +105,15 @@ export class Multipart extends Middleware {
     try {
       request.pipe(bb);
       await promise;
+      const fd = new FormData();
+      for (const [name, value] of parts) {
+        fd.append(
+          name,
+          typeof value === "string"
+            ? value
+            : new File(value.chunks, value.filename, { type: value.type }),
+        );
+      }
       request.body = fd;
     } finally {
       stop();
