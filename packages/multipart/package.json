@@ -2,9 +2,9 @@
   "name": "@binden/multipart",
   "version": "4.0.0",
   "description": "Binden middleware for parsing incoming FormData",
-  "main": "./dist/index.js",
+  "main": "dist/index.js",
   "type": "module",
-  "types": "./dist/index.d.ts",
+  "types": "dist/index.d.ts",
   "files": [
     "CHANGELOG.md",
     "dist/index.js",
