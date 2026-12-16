@@ -1,0 +1,9 @@
+{
+  "name": "binden-readme-examples",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "pino": "10.4.0",
+    "winston": "3.19.0"
+  }
+}

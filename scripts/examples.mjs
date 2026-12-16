@@ -1,12 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { json, npm, paths } from "./common.mjs";
 
 const cwd = mkdtempSync(join(process.cwd(), ".examples-"));
 try {
-  json(join(cwd, "package.json"), { private: true, type: "module" });
+  for (const name of ["package.json", "package-lock.json"]) {
+    copyFileSync(join("scripts", "examples", name), join(cwd, name));
+  }
   json(join(cwd, "tsconfig.json"), {
     extends: "../tsconfig.base.json",
     compilerOptions: { noEmit: true },
@@ -29,15 +37,7 @@ try {
 
   // Only the two optional logger adapters need dependencies outside the workspaces.
   npm(
-    [
-      "install",
-      "--workspaces=false",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      "pino@10.4.0",
-      "winston@3.19.0",
-    ],
+    ["ci", "--workspaces=false", "--ignore-scripts", "--no-audit", "--no-fund"],
     { cwd, stdio: "inherit" },
   );
   const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
