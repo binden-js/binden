@@ -236,6 +236,16 @@ export class Binden {
   /** Default error hanlder (uses the provided `error_handler`, if any) */
   #errorHandler(context: Context, error: unknown): void {
     const { response, request, log } = context;
+    // An encoded response cannot be completed by writing an unencoded error.
+    if (
+      response.headersSent &&
+      !response.writableEnded &&
+      response.hasHeader("Content-Encoding")
+    ) {
+      response.destroy();
+      return;
+    }
+
     const base = { context, error };
     if (this.#error_handler) {
       log.trace("Passing error to the provided `error_handler`", base);

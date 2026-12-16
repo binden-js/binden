@@ -1,5 +1,5 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
-import { deepStrictEqual, ok } from "node:assert";
+import { deepStrictEqual, ok, rejects } from "node:assert";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -329,4 +329,100 @@ describe("Compression", () => {
       deepStrictEqual(response.headers.vary, vary);
     });
   }
+
+  for (const [status, options, expected] of [
+    [400, { expose: true, message: "bad request" }, "bad request"],
+    [400, { expose: true, json: { error: "bad" } }, '{"error":"bad"}'],
+    [415, {}, ""],
+  ] as const) {
+    it(`leaves an early ${status} error uncompressed (${expected})`, async () => {
+      app.use(
+        new Compression({ format: "gzip" }),
+        new Compression({ format: "br" }),
+        (ct: Context) => {
+          ct.throw(status, options);
+        },
+      );
+      const res = await request(url);
+      deepStrictEqual(res.statusCode, status);
+      deepStrictEqual(await res.body.text(), expected);
+      deepStrictEqual(res.headers["content-encoding"], undefined);
+    });
+  }
+
+  it("does not encode an empty response", async () => {
+    app.use(new Compression(), new TestMiddleware());
+    const res = await request(url);
+    deepStrictEqual(res.statusCode, 200);
+    deepStrictEqual(res.headers["content-encoding"], undefined);
+    deepStrictEqual(await res.body.text(), "");
+  });
+
+  it("leaves custom error responses uncompressed", async (t) => {
+    const custom = new Binden({
+      error_handler(ct) {
+        ct.response.status(400).end("custom");
+      },
+    });
+    custom.use(new Compression(), (ct: Context) => {
+      ct.throw(400);
+    });
+    const other = custom.createServer().listen(0, "127.0.0.1");
+    t.after(() => {
+      other.closeAllConnections();
+      return other[Symbol.asyncDispose]();
+    });
+    await once(other, "listening");
+    const address = other.address();
+    ok(address && typeof address !== "string");
+    const res = await request(`http://127.0.0.1:${address.port}`);
+    deepStrictEqual(res.statusCode, 400);
+    deepStrictEqual(await res.body.text(), "custom");
+    deepStrictEqual(res.headers["content-encoding"], undefined);
+  });
+
+  it("closes a partial encoded response instead of appending a plain error", async () => {
+    app.use(new Compression({ format: "gzip" }), async (ct: Context) => {
+      ct.response.write("partial");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      ct.throw(400, { expose: true, message: "wrong body" });
+    });
+    await rejects(
+      async () => {
+        const res = await request(url, { signal: AbortSignal.timeout(3000) });
+        await res.body.text();
+      },
+      { code: "UND_ERR_SOCKET" },
+    );
+  });
+
+  it("cleans up a compressed response on client disconnect", async () => {
+    const closed = Promise.withResolvers<void>();
+    app.use(new Compression({ format: "gzip" }), (ct: Context) => {
+      ct.response.once("close", () => closed.resolve());
+      ct.response.write("partial");
+      ct.done = true;
+    });
+    const res = await request(url, { signal: AbortSignal.timeout(3000) });
+    res.body.on("error", () => {});
+    res.body.destroy();
+    await closed.promise;
+  });
+
+  it("compresses a streamed response even when its first write is empty", async () => {
+    app.use(new Compression({ format: "gzip" }), (ct: Context) => {
+      ct.response.setHeader("Content-Length", "7");
+      ct.response.write("");
+      ct.response.write("pay");
+      ct.response.end("load");
+      ct.done = true;
+    });
+    const res = await request(url);
+    deepStrictEqual(res.headers["content-encoding"], "gzip");
+    deepStrictEqual(res.headers["content-length"], undefined);
+    deepStrictEqual(
+      (await gunzip(await res.body.arrayBuffer())).toString(),
+      "payload",
+    );
+  });
 });

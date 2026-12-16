@@ -18,6 +18,8 @@ app.use(Compression);
 
 Automatic negotiation prefers Brotli when `Accept-Encoding` is absent. An empty header requests an uncompressed response. Equal weights follow client order. The first valid weight for a coding wins, including the `x-gzip` alias for `gzip`. A fixed format also respects client restrictions. If neither a supported format nor identity is acceptable, the response is HTTP 406. Responses vary on `Accept-Encoding`.
 
+Compression starts with the first write or nonempty end. Empty responses and errors handled before writing have no compression header. If middleware fails during a partial encoded response, Binden closes the connection to prevent an unencoded error from corrupting the stream.
+
 ### Test
 
 ```bash

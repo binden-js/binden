@@ -4,6 +4,7 @@ import {
   type IMiddlewareParams,
   Middleware,
 } from "binden";
+import type { Transform } from "node:stream";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
 export const DefaultCompression = "br";
@@ -13,6 +14,9 @@ export type IComressFormats = "auto" | "br" | "deflate" | "gzip";
 export interface ICompressionOptions extends IMiddlewareParams {
   format?: IComressFormats;
 }
+
+// Prepare earlier layers before committing the complete Content-Encoding list.
+const prepare = new WeakMap<Context["response"], () => void>();
 
 export class Compression extends Middleware {
   readonly #format: IComressFormats;
@@ -46,47 +50,58 @@ export class Compression extends Middleware {
 
     const { response } = context;
 
-    const raw = response.getHeader("Content-Encoding");
-
-    response.setHeader(
-      "Content-Encoding",
-      typeof raw === "undefined"
-        ? format
-        : [format, ...(Array.isArray(raw) ? raw : [`${raw}`])],
-    );
-
-    const compress =
-      format === "br"
-        ? createBrotliCompress()
-        : format === "deflate"
-          ? createDeflate()
-          : createGzip();
-
-    compress.pipe(response);
+    let stream: Transform | undefined;
+    function start(): void {
+      if (stream) return;
+      prepare.get(response)?.();
+      const raw = response.getHeader("Content-Encoding");
+      response.setHeader(
+        "Content-Encoding",
+        raw === undefined
+          ? format
+          : [format, ...(Array.isArray(raw) ? raw : [String(raw)])],
+      );
+      response.removeHeader("Content-Length");
+      const encoder =
+        format === "br"
+          ? createBrotliCompress()
+          : format === "deflate"
+            ? createDeflate()
+            : createGzip();
+      stream = encoder;
+      encoder.once("error", () => response.destroy());
+      response.once("close", () => encoder.destroy());
+      encoder.pipe(response);
+    }
 
     const proxyResponse = new Proxy(response, {
       get(_r, p: string): unknown {
-        if (p === "write") {
-          return function write(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: (error?: Error | null) => void,
-          ): void {
-            compress.write(data, encoding, cb);
-          };
-        } else if (p === "end") {
-          return function end(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: () => void,
-          ): void {
-            compress.end(data, encoding, cb);
+        if (p === "write" || p === "end") {
+          return (...args: unknown[]) => {
+            const data = args[0];
+            const empty =
+              data == null ||
+              typeof data === "function" ||
+              data === "" ||
+              (data instanceof Uint8Array && !data.length);
+            if (
+              !stream &&
+              (p === "write" || !empty) &&
+              !response.headersSent &&
+              !response.destroyed
+            ) {
+              start();
+              response.flushHeaders();
+            }
+            const target = stream ?? response;
+            const result: unknown = Reflect.apply(target[p], target, args);
+            return p === "end" ? proxyResponse : result;
           };
         }
-
-        return (response as unknown as Record<string, unknown>)[p];
+        return Reflect.get(response, p);
       },
     });
+    prepare.set(proxyResponse, start);
 
     return new Proxy(context, {
       get(_ct, p: string): unknown {
