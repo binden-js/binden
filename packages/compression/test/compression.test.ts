@@ -121,6 +121,26 @@ describe("Compression", () => {
     await res.body.dump();
     deepStrictEqual(res.headers.vary, "Origin, Accept-Encoding");
   });
+
+  for (const [accept, status] of [
+    ["ZSTD", 200],
+    ["zstd;q=0, *", 406],
+  ] as const) {
+    it(`checks pre-encoded extension codings against ${accept}`, async () => {
+      const body = zlib.zstdCompressSync(Buffer.from("ready"));
+      app.use(new Compression(), (ct: Context) =>
+        ct.setHeader("Content-Encoding", "zstd").send(body),
+      );
+      const res = await request(url, {
+        headers: { "accept-encoding": accept },
+      });
+      deepStrictEqual(res.statusCode, status);
+      deepStrictEqual(
+        Buffer.from(await res.body.arrayBuffer()),
+        status === 200 ? body : Buffer.alloc(0),
+      );
+    });
+  }
   it("constructor (with default options)", async () => {
     const expected = "Hello World";
     const format = "deflate";

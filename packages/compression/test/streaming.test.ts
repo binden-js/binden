@@ -132,13 +132,14 @@ for (const [method, status] of [
     ok(source.destroyed);
   });
 }
-for (const action of ["write", "end", "encoding", "headers"]) {
+for (const action of ["write", "end", "encoding", "headers", "reason"]) {
   it(`validates ${action} before committing a compressed response`, async (t) => {
     const app = new Binden().use(new Compression(), (ct: Context) => {
       if (action === "write") ct.response.write(null);
       if (action === "end") ct.response.end(42);
       if (action === "encoding")
         ct.response.end("data", "bad" as BufferEncoding);
+      if (action === "reason") ct.response.writeHead(200, "bad\r\n");
       if (action === "headers") ct.response.writeHead(200, ["x-odd"]);
     });
     const res = await request(await serve(t, app));
@@ -244,6 +245,42 @@ it("returns a clean error if the source fails before data", async (t) => {
 it("ends an empty readable without allocating an encoder", async (t) => {
   const app = new Binden().use(new Compression(), (ct: Context) =>
     ct.send(Readable.from([])),
+  );
+  const res = await request(await serve(t, app));
+  equal(res.statusCode, 200);
+  equal(res.headers["content-encoding"], undefined);
+  equal(await res.body.text(), "");
+});
+
+it("flushes a direct end even when middleware returns immediately", async (t) => {
+  const app = new Binden().use(
+    new Compression({ format: "gzip" }),
+    (ct: Context) => {
+      ct.response.end("direct");
+    },
+  );
+  const res = await request(await serve(t, app));
+  equal(
+    gunzipSync(Buffer.from(await res.body.arrayBuffer())).toString(),
+    "direct",
+  );
+});
+
+it("rejects an empty readable with prohibited encoding without committing it", async (t) => {
+  const app = new Binden().use(new Compression(), (ct: Context) =>
+    ct.setHeader("Content-Encoding", "gzip").send(Readable.from([])),
+  );
+  const res = await request(await serve(t, app), {
+    headers: { "accept-encoding": "gzip;q=0" },
+  });
+  equal(res.statusCode, 406);
+  equal(res.headers["content-encoding"], undefined);
+  equal(await res.body.text(), "");
+});
+
+it("drops a stale coding on an empty response", async (t) => {
+  const app = new Binden().use(new Compression(), (ct: Context) =>
+    ct.setHeader("Content-Encoding", "gzip").send(),
   );
   const res = await request(await serve(t, app));
   equal(res.statusCode, 200);
