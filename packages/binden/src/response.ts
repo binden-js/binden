@@ -1,6 +1,12 @@
 import { createReadStream, type Stats } from "node:fs";
 import { stat } from "node:fs/promises";
-import { type IncomingMessage, ServerResponse, STATUS_CODES } from "node:http";
+import {
+  type IncomingMessage,
+  type OutgoingHttpHeader,
+  type OutgoingHttpHeaders,
+  ServerResponse,
+  STATUS_CODES,
+} from "node:http";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import ContentRange from "./headers/content-range.js";
@@ -47,6 +53,20 @@ export class BindenResponse<
     return this;
   }
 
+  public override writeHead(
+    status: number,
+    reason?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
+    headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
+  ): this {
+    if (this.#cookies?.size && !this.headersSent) {
+      for (const cookie of this.#cookies)
+        this.appendHeader("Set-Cookie", cookie.toString());
+    }
+    return typeof reason === "string"
+      ? super.writeHead(status, reason, headers)
+      : super.writeHead(status, headers ?? reason);
+  }
+
   /** Send a response */
   public send(
     data?: Buffer | Readable | bigint | number | string,
@@ -58,18 +78,6 @@ export class BindenResponse<
   ): Promise<void> {
     if (this.writableEnded) {
       return Promise.resolve();
-    } else if (!this.headersSent && this.cookies.size) {
-      const setCookie = this.getHeader("Set-Cookie");
-      const values = [...this.cookies].map((c) => c.toString());
-
-      this.setHeader(
-        "Set-Cookie",
-        typeof setCookie === "undefined"
-          ? values
-          : Array.isArray(setCookie)
-            ? [...setCookie, ...values]
-            : [`${setCookie}`, ...values],
-      );
     }
 
     if (typeof data === "undefined" || data === "") {

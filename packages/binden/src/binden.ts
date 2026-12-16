@@ -235,22 +235,41 @@ export class Binden {
 
   /** Default error hanlder (uses the provided `error_handler`, if any) */
   #errorHandler(context: Context, error: unknown): void {
-    const { response, request, log } = context;
+    const { response, log } = context;
+    if (response.writableEnded || response.destroyed) return;
+    if (!response.headersSent) {
+      for (const header of [
+        "Content-Length",
+        "Content-Encoding",
+        "Content-Range",
+        "Transfer-Encoding",
+        "Trailer",
+        "Content-Type",
+        "ETag",
+        "Last-Modified",
+        "Accept-Ranges",
+        "Content-Disposition",
+        "Content-Location",
+        "Digest",
+        "Content-Digest",
+        "Repr-Digest",
+      ]) {
+        if (response.hasHeader(header)) response.removeHeader(header);
+      }
+    }
     const base = { context, error };
     if (this.#error_handler) {
       log.trace("Passing error to the provided `error_handler`", base);
 
       this.#error_handler(context, error);
-    } else if (response.writableEnded) {
-      log.debug("`.end()` has been called. Destroying the socket", base);
-
-      request.destroy();
     } else if (response.headersSent) {
       log.debug("Headers has been sent. Ending the response", base);
 
       response.end();
     } else {
-      const errorStatus = Number((error as { status?: unknown }).status);
+      const errorStatus = Number(
+        (error as { status?: unknown } | null)?.status,
+      );
 
       const status =
         typeof STATUS_CODES[errorStatus] === "undefined"
@@ -259,7 +278,7 @@ export class Binden {
 
       response.status(status);
 
-      const expose = Boolean((error as { expose?: unknown }).expose);
+      const expose = Boolean((error as { expose?: unknown } | null)?.expose);
 
       if (!expose) {
         log.debug("Error should not be exposed", base);
@@ -286,11 +305,9 @@ export class Binden {
         log.debug("`message` is not a valid string", { ...base, message });
         response.end();
         return;
-      } else if (typeof response.getHeader("Content-Type") === "undefined") {
-        response.setHeader("Content-Type", ct_text);
       }
 
-      response.end(message);
+      response.setHeader("Content-Type", ct_text).end(message);
     }
   }
 
