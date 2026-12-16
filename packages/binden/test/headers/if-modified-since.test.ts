@@ -1,16 +1,17 @@
 import { deepStrictEqual, ok } from "node:assert";
+import { describe, it } from "node:test";
 
 import { IfModifiedSince } from "../../index.js";
 
-suite("If-Modified-Since", () => {
-  test("constructor", () => {
+describe("If-Modified-Since", () => {
+  it("constructor", () => {
     const date = new Date();
     const ac = new IfModifiedSince({ date });
     deepStrictEqual(ac.date, date);
     deepStrictEqual(ac.toString(), date.toUTCString());
   });
 
-  test("constructor (invalid Date)", () => {
+  it("constructor (invalid Date)", () => {
     const input = "invalid";
     const date = new Date(input);
     const ac = new IfModifiedSince({ date });
@@ -18,7 +19,7 @@ suite("If-Modified-Since", () => {
     deepStrictEqual(ac.toString(), "Invalid Date");
   });
 
-  test("IfModifiedSince.fromString()", () => {
+  it("IfModifiedSince.fromString()", () => {
     deepStrictEqual(IfModifiedSince.fromString(), null);
     deepStrictEqual(IfModifiedSince.fromString(""), null);
     deepStrictEqual(IfModifiedSince.fromString("notadate"), null);

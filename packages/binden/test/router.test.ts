@@ -1,4 +1,5 @@
 import { deepStrictEqual, throws } from "node:assert";
+import { describe, it } from "node:test";
 
 import { Router, Middleware } from "../index.js";
 
@@ -24,15 +25,15 @@ const methods = [
   "trace",
 ] as const;
 
-suite("Router", () => {
-  test("constructor", () => {
+describe("Router", () => {
+  it("constructor", () => {
     const router = new Router();
     deepStrictEqual(router.guarded, false);
     deepStrictEqual(typeof router.middlewares, "function");
     deepStrictEqual(router.methods, new Set());
   });
 
-  test("constructor (`guarded === true`)", () => {
+  it("constructor (`guarded === true`)", () => {
     const guarded = true;
     const router = new Router({ guarded });
     deepStrictEqual(router.guarded, guarded);
@@ -46,7 +47,7 @@ suite("Router", () => {
     deepStrictEqual(router.guarded, true);
   });
 
-  test(".on()", () => {
+  it(".on()", () => {
     const router = new Router()
       .on("HEAD")
       .on("UNSUBSCRIBE", one)
@@ -59,7 +60,7 @@ suite("Router", () => {
     deepStrictEqual(router.methods, new Set(["UNSUBSCRIBE", "GET"]));
   });
 
-  test(".on() (with unsupported method)", () => {
+  it(".on() (with unsupported method)", () => {
     const unsupportedMethod = "_unsupported_";
     throws(
       () => new Router().on(unsupportedMethod),
@@ -67,14 +68,14 @@ suite("Router", () => {
     );
   });
 
-  test(".on() (with unsupported middleware)", () => {
+  it(".on() (with unsupported middleware)", () => {
     throws(
       () => new Router().on("GET", {} as Middleware),
       new TypeError("Middleware is not supported"),
     );
   });
 
-  test(".off()", () => {
+  it(".off()", () => {
     const router = new Router().on("UNSUBSCRIBE", one, two).on("GET", three);
 
     deepStrictEqual(router.off("GET", one, two), []);
@@ -118,7 +119,7 @@ suite("Router", () => {
   });
 
   for (const method of methods) {
-    test(`.${method}()`, () => {
+    it(`.${method}()`, () => {
       const router = new Router()[method](one, two, three);
       deepStrictEqual(router.middlewares(method), [one, two, three]);
       deepStrictEqual(router.methods, new Set([method.toUpperCase()]));

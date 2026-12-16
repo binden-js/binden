@@ -530,11 +530,9 @@ const { accept_encoding } = request;
 ```typescript
 import { Authorization } from "binden";
 
-const authorization = AcceptEncoding.fromString(
-  request.headers["Authorization"],
-);
+const authorization = Authorization.fromString(request.headers.authorization);
 // or using BindenRequest
-const { authorization } = request;
+// const { authorization } = request;
 ```
 
 - [Content-Encoding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Encoding)
@@ -626,5 +624,5 @@ const { range } = request;
 ### Test
 
 ```bash
-npm run test:ci
+npm test
 ```

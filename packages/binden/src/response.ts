@@ -1,10 +1,10 @@
-import { createReadStream, Stats } from "node:fs";
+import { createReadStream, type Stats } from "node:fs";
 import { stat } from "node:fs/promises";
-import { IncomingMessage, ServerResponse, STATUS_CODES } from "node:http";
+import { type IncomingMessage, ServerResponse, STATUS_CODES } from "node:http";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import ContentRange from "./headers/content-range.js";
-import Cookie from "./headers/cookie.js";
+import type Cookie from "./headers/cookie.js";
 import IfModifiedSince from "./headers/if-modified-since.js";
 import Range from "./headers/range.js";
 import { BindenRequest } from "./request.js";

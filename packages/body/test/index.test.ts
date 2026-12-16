@@ -1,74 +1,48 @@
 /* eslint-disable init-declarations */
 import { deepEqual, ok, fail, throws } from "node:assert/strict";
-import { Server } from "node:http";
-import {
-  brotliCompress as brotliCompressAsync,
-  gzip as gzipAsync,
-  deflate as deflateAsync,
-  InputType,
-} from "node:zlib";
-import AJV, { JTDDataType } from "ajv/dist/jtd.js";
-import { errors, request } from "undici";
+import { once } from "node:events";
+import type { Server } from "node:http";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
+import { Ajv as AJV, type JTDDataType } from "ajv/dist/jtd.js";
+import { Agent, errors, request } from "undici";
 import { Binden, Context, ct_text, ct_json, ct_form } from "binden";
 
-import { BodyParser, IParse } from "../index.js";
+import { BodyParser, type IParse } from "../index.js";
 
-function brotliCompress(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    brotliCompressAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
+const brotliCompress = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
+const deflate = promisify(zlib.deflate);
 
-function gzip(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    gzipAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-function deflate(data: InputType): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    deflateAsync(data, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
-const port = 8080;
-const url = `http://localhost:${port}/`;
-
-suite("BodyParser", () => {
+describe("BodyParser", () => {
   let app: Binden;
   let server: Server;
+  let url: string;
 
-  setup((done) => {
+  beforeEach(async () => {
     app = new Binden();
-    server = app.createServer().listen(port, done);
+    server = app.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    ok(address && typeof address !== "string");
+    url = `http://127.0.0.1:${address.port}/`;
   });
 
-  test("constructor (with an invalid `parse` option)", () => {
+  afterEach(async () => {
+    const closed = server[Symbol.asyncDispose]();
+    server.closeAllConnections();
+    await closed;
+  });
+
+  it("constructor (with an invalid `parse` option)", () => {
     throws(
       () => new BodyParser({ parse: 2 as unknown as IParse }),
       new TypeError("`parse` is not a function"),
     );
   });
 
-  test("text", async () => {
+  it("text", async () => {
     const body = "Hello World";
     const assert = (ct: Context): Promise<void> => {
       deepEqual(ct.request.body, body);
@@ -84,7 +58,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("Unsupported methods", async () => {
+  it("Unsupported methods", async () => {
     const assert = (ct: Context): Promise<void> => {
       ok(typeof ct.request.body === "undefined");
       return ct.send();
@@ -108,7 +82,9 @@ suite("BodyParser", () => {
     }
   });
 
-  test("Destroyed socket", async () => {
+  it("Destroyed socket", async (t) => {
+    const dispatcher = new Agent();
+    t.after(() => dispatcher.close());
     const promise = new Promise<void>((resolve) => {
       const destroy = (ct: Context): void => {
         ct.request.destroy();
@@ -126,7 +102,7 @@ suite("BodyParser", () => {
     const body = "Hello World";
     const headers = { "Content-Type": ct_text };
     try {
-      await request(url, { method: "POST", body, headers });
+      await request(url, { method: "POST", body, headers, dispatcher });
       fail("Should throw an Error");
     } catch (error: unknown) {
       ok(error instanceof errors.SocketError);
@@ -136,7 +112,7 @@ suite("BodyParser", () => {
     await promise;
   });
 
-  test("JSON", async () => {
+  it("JSON", async () => {
     const expected = { message: "Hello World" };
     const assert = (ct: Context): Promise<void> => {
       deepEqual(ct.request.body, expected);
@@ -153,7 +129,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("JSON (with a custom `parse`)", async () => {
+  it("JSON (with a custom `parse`)", async () => {
     const ajv = new AJV();
     const schema = {
       properties: {
@@ -162,27 +138,36 @@ suite("BodyParser", () => {
       },
       additionalProperties: false,
     };
-    const parse: IParse<JTDDataType<typeof schema>> =
-      ajv.compileParser<JTDDataType<typeof schema>>(schema);
-    const body_parser = new BodyParser({ parse });
+    const parse = ajv.compileParser<JTDDataType<typeof schema>>(schema);
+    const inputs: string[] = [];
+    const bodies: unknown[] = [];
+    app.use(
+      new BodyParser({
+        parse(input) {
+          inputs.push(input);
+          return parse(input);
+        },
+      }),
+      (context) => {
+        bodies.push(context.request.body);
+        return context.send();
+      },
+    );
 
-    const expected = { username: "someusername", password: "somepassword" };
-    const assert = (ct: Context): Promise<void> => {
-      deepEqual(ct.request.body, expected);
-      return ct.send();
-    };
-
-    app.use(body_parser, assert);
-
+    const valid = { username: "someusername", password: "somepassword" };
+    const invalid = { username: "someusername" };
     const headers = { "Content-Type": ct_json };
-    const body = JSON.stringify(expected);
-    const response = await request(url, { method: "POST", body, headers });
-    ok(response.statusCode === 200);
-    const text = await response.body.text();
-    deepEqual(text, "");
+    const requests = [JSON.stringify(valid), JSON.stringify(invalid)];
+    for (const body of requests) {
+      const response = await request(url, { method: "POST", body, headers });
+      deepEqual(response.statusCode, 200);
+      deepEqual(await response.body.text(), "");
+    }
+    deepEqual(inputs, requests);
+    deepEqual(bodies, [valid, undefined]);
   });
 
-  test("JSON (invalid)", async () => {
+  it("JSON (invalid)", async () => {
     app.use(new BodyParser());
 
     const headers = { "Content-Type": ct_json };
@@ -193,7 +178,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("form", async () => {
+  it("form", async () => {
     const body = new URLSearchParams({ message: "Hello World" });
     const assert = (ct: Context): Promise<void> => {
       deepEqual(ct.request.body, body);
@@ -213,14 +198,13 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("encoding", async () => {
+  it("encoding", async () => {
     const expected = { message: "Hello World" };
-    const assert = (ct: Context): Promise<void> => {
-      deepEqual(ct.request.body, expected);
-      return ct.send();
-    };
-
-    app.use(new BodyParser(), assert);
+    let parsed: unknown;
+    app.use(new BodyParser(), (context) => {
+      parsed = context.request.body;
+      return context.send();
+    });
 
     const brotli = await brotliCompress(JSON.stringify(expected));
     const doubleGzip = await gzip(await gzip(brotli));
@@ -229,12 +213,13 @@ suite("BodyParser", () => {
     const ce = "br, x-gzip, gzip, deflate";
     const headers = { "Content-Encoding": ce, "Content-Type": ct_json };
     const response = await request(url, { method: "POST", body, headers });
-    ok(response.statusCode);
+    deepEqual(response.statusCode, 200);
+    deepEqual(parsed, expected);
     const text = await response.body.text();
     deepEqual(text, "");
   });
 
-  test("Missing `Content-Type`", async () => {
+  it("Missing `Content-Type`", async () => {
     const body = "Hello World";
     const assert = (ct: Context): Promise<void> => {
       ok(typeof ct.request.body === "undefined");
@@ -251,7 +236,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("Unsupported `Content-Type`", async () => {
+  it("Unsupported `Content-Type`", async () => {
     const body = "Hello World";
     const assert = (ct: Context): Promise<void> => {
       ok(typeof ct.request.body === "undefined");
@@ -267,7 +252,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("Unsupported `Content-Encoding`", async () => {
+  it("Unsupported `Content-Encoding`", async () => {
     const body = "Hello World";
 
     app.use(new BodyParser());
@@ -279,7 +264,7 @@ suite("BodyParser", () => {
     deepEqual(text, "");
   });
 
-  test("Decompressions errors", async () => {
+  it("Decompressions errors", async () => {
     const body = "Hello World";
 
     app.use(new BodyParser());
@@ -289,10 +274,5 @@ suite("BodyParser", () => {
     deepEqual(response.statusCode, 415);
     const text = await response.body.text();
     deepEqual(text, "");
-  });
-
-  teardown((done) => {
-    server.closeIdleConnections();
-    server.close(done);
   });
 });
