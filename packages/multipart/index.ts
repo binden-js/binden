@@ -4,6 +4,7 @@ import {
   type IMiddlewareParams,
   Middleware,
 } from "binden";
+import { finished, type Readable } from "node:stream";
 import busboy, { type BusboyConfig } from "busboy";
 
 export type IMultipartConfig = Omit<BusboyConfig, "headers">;
@@ -64,68 +65,52 @@ export class Multipart extends Middleware {
       return;
     }
 
-    request.body = await new Promise<FormData>((resolve, reject) => {
-      const fd = new FormData();
-      const fail = (cause: Error): void => {
-        reject(
-          new BindenError(415, { message: "`busboy` internal error", cause }),
-        );
-      };
-      const bb = busboy({ headers, ...this.#config })
-        .once("error", fail)
-        .once("close", () => resolve(fd))
-        .on("field", (name, value, { valueTruncated }) => {
-          if (this.#throw_limits && valueTruncated) {
-            reject(
-              new BindenError(415, {
-                cause: new Error("Field exceeds fieldSize"),
-              }),
-            );
-            return;
-          }
-          fd.append(name, value);
-        })
-        .on("file", (name, stream, { mimeType: type, filename }) => {
-          const chunks: Buffer[] = [];
-          stream
-            .once("error", fail)
-            .once("close", () => {
-              fd.append(name, new File(chunks, filename, { type }));
-            })
-            .on("data", (chunk: Buffer) => {
-              chunks.push(chunk);
-            })
-            .once("limit", () => {
-              if (this.#throw_limits) {
-                const cause = new Error("`busboy` reached `fileSize` limit ");
-                const error = new BindenError(415, { cause });
-                reject(error);
-              }
-            });
-        })
-        .on("fieldsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached fields limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .on("filesLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached files limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .once("partsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached parts limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        });
-      request.pipe(bb);
+    const bb = busboy({ headers, ...this.#config });
+    const files = new Set<Readable>();
+    const fd = new FormData();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const fail = (cause: Error): void =>
+      reject(new BindenError(415, { cause }));
+    const limit = (name: string): void => {
+      if (this.#throw_limits) fail(new Error(`Multipart exceeds ${name}`));
+    };
+    const stop = finished(request, (error) => {
+      if (error) fail(error);
     });
+
+    bb.on("error", fail)
+      .once("close", () => bb.off("error", fail))
+      .once("finish", resolve)
+      .on("field", (name, value, { valueTruncated }) => {
+        if (valueTruncated) limit("fieldSize");
+        fd.append(name, value);
+      })
+      .on("file", (name, stream, { mimeType: type, filename }) => {
+        const chunks: Buffer[] = [];
+        files.add(stream);
+        stream
+          .once("error", fail)
+          .once("end", () => {
+            files.delete(stream);
+            fd.append(name, new File(chunks, filename, { type }));
+          })
+          .on("data", (chunk: Buffer) => chunks.push(chunk))
+          .once("limit", () => limit("fileSize"));
+      })
+      .once("fieldsLimit", () => limit("fields"))
+      .once("filesLimit", () => limit("files"))
+      .once("partsLimit", () => limit("parts"));
+
+    try {
+      request.pipe(bb);
+      await promise;
+      request.body = fd;
+    } finally {
+      stop();
+      request.unpipe(bb);
+      bb.destroy();
+      for (const file of files) file.destroy();
+    }
   }
 }
 
