@@ -38,9 +38,6 @@
     "url": "https://github.com/binden-js/binden/issues"
   },
   "homepage": "https://github.com/binden-js/binden/tree/next/packages/logger#readme",
-  "devDependencies": {
-    "prettier": "3.8.4"
-  },
   "publishConfig": {
     "access": "public"
   },
