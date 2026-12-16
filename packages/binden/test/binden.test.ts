@@ -15,6 +15,7 @@ import {
   Middleware,
   type IMiddlewareParams,
   Context,
+  Cookie,
   Router,
   ct_text,
   ct_json,
@@ -270,6 +271,54 @@ describe("Binden", () => {
   });
 
   describe("Error handler", () => {
+    for (const status of [400, 406, 415]) {
+      it(`discards stale representation headers on ${status}`, async () => {
+        app.use((ct: Context) => {
+          ct.response.cookies.add(
+            new Cookie({ key: "session", value: "value" }),
+          );
+          ct.response.set({
+            "Content-Length": "100",
+            "Content-Encoding": "gzip",
+            "Content-Type": "text/html",
+            "Content-Range": "bytes 0-99/200",
+            "Transfer-Encoding": "chunked",
+            Trailer: "Digest",
+            ETag: '"old"',
+            "Last-Modified": new Date().toUTCString(),
+            "Set-Cookie": "existing=1",
+            Allow: "GET",
+            "WWW-Authenticate": "Basic",
+            Vary: "Origin",
+            "X-Frame-Options": "DENY",
+          });
+          ct.throw(status, { expose: status === 400, message: "bad" });
+        });
+        const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+        deepStrictEqual(res.status, status);
+        deepStrictEqual(await res.text(), status === 400 ? "bad" : "");
+        for (const key of [
+          "content-encoding",
+          "content-range",
+          "trailer",
+          "etag",
+          "last-modified",
+        ])
+          deepStrictEqual(res.headers.get(key), null);
+        deepStrictEqual(
+          res.headers.get("content-type"),
+          status === 400 ? ct_text : null,
+        );
+        deepStrictEqual(res.headers.get("allow"), "GET");
+        deepStrictEqual(res.headers.get("www-authenticate"), "Basic");
+        deepStrictEqual(res.headers.get("vary"), "Origin");
+        deepStrictEqual(res.headers.get("x-frame-options"), "DENY");
+        deepStrictEqual(
+          res.headers.raw()["set-cookie"].map((value) => value.split(";")[0]),
+          ["existing=1", "session=value"],
+        );
+      });
+    }
     it("custom `error_handler`", async (t) => {
       function error_handler(context: Context): void {
         context.response
@@ -390,7 +439,7 @@ describe("Binden", () => {
       deepStrictEqual(received, json);
     });
 
-    it("errorHadler (custom `Content-Type`)", async () => {
+    it("resets the previous content type before exposing an error", async () => {
       const status = 405;
       const message = "<html></html>";
       const expose = true;
@@ -407,7 +456,7 @@ describe("Binden", () => {
       const response = await fetch(url);
 
       deepStrictEqual(response.status, status);
-      deepStrictEqual(response.headers.get("Content-Type"), ct_html);
+      deepStrictEqual(response.headers.get("Content-Type"), ct_text);
 
       const received = await response.text();
 
