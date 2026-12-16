@@ -5,6 +5,11 @@
   "main": "dist/index.js",
   "type": "module",
   "types": "dist/index.d.ts",
+  "files": [
+    "CHANGELOG.md",
+    "dist/index.js",
+    "dist/index.d.ts"
+  ],
   "engines": {
     "node": ">=20.11.0",
     "npm": ">=10.2.4"
