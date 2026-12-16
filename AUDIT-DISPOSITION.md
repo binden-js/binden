@@ -10,8 +10,9 @@ for manual review. A network failure or an invalid report fails the job.
 The production tree had zero findings. The full report listed 29 affected
 packages (2 high, 25 moderate, 2 low). Five packages carry advisories
 directly. The other 24 entries inherit findings through dependency chains.
-The examples job also installs optional adapters in a temporary project
-outside this lockfile.
+The README check installs the optional adapters from a separate lockfile
+in a temporary directory. Running `npm audit --workspaces=false` in
+`scripts/examples` reported zero findings for the example tree.
 
 ## Decisions
 
@@ -22,7 +23,8 @@ outside this lockfile.
   Installer exposure matters even when a package is development-only. Use
   the locked dependencies and the checked artifacts from the same build.
   Integrity checks detect substitution but cannot guarantee safe contents.
-  Track a patched npm bundle and retest pack parity, installation and recovery
+  The suggested semantic-release 21.1.2 downgrade would change the release
+  toolchain. Track a patched npm bundle and retest pack parity, installation and recovery
   before changing the pinned toolchain. Review the residual risk before stable release.
 - **glob and minimatch (moderate).** The affected paths run through npm,
   test-exclude and TypeDoc. The [pattern expansion](https://github.com/advisories/GHSA-g3hv-75wg-m249)
