@@ -26,6 +26,47 @@ describe("Multipart", () => {
     await closed;
   });
 
+  for (const [part, option] of [
+    ["field", ""],
+    ["file", '; filename="file.txt"'],
+  ] as const) {
+    it(`settles an interrupted multipart ${part} upload and removes its listeners`, async () => {
+      const reading = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<Context>();
+      let calls = 0;
+      app.use(
+        async (ct: Context) => {
+          ct.request.once("data", () => reading.resolve());
+          try {
+            await new Multipart().run(ct);
+          } finally {
+            settled.resolve(ct);
+          }
+        },
+        () => {
+          calls++;
+        },
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      });
+      client.on("error", () => {});
+      client.write(
+        `--x\r\nContent-Disposition: form-data; name="part"${option}\r\n\r\npartial`,
+      );
+      await reading.promise;
+      client.destroy();
+      const ct = await settled.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      deepEqual(ct.request.body, undefined);
+      deepEqual(calls, 0);
+      for (const event of ["data", "end", "error", "close"]) {
+        deepEqual(ct.request.listenerCount(event), 0, event);
+      }
+    });
+  }
+
   it("Skips when method is `GET`", async () => {
     const message = { success: true };
     const assert = async (ct: Context): Promise<void> => {
