@@ -34,7 +34,7 @@ export class Multipart extends Middleware {
     this.#limits = resolveLimits(options.limits);
   }
 
-  public async run({ request }: Context): Promise<void> {
+  public async run({ request, response }: Context): Promise<void> {
     const { method, headers } = request;
     if (
       method === "GET" ||
@@ -48,6 +48,14 @@ export class Multipart extends Middleware {
       return;
     }
 
+    function readerConflict(): BindenError {
+      // A readable listener prevents resume() from draining the upload.
+      // Reusing this socket could stall the next request.
+      if (!response.headersSent) response.setHeader("Connection", "close");
+      return new BindenError(415);
+    }
+
+    if (request.listenerCount("readable")) throw readerConflict();
     const encoding = headers["content-encoding"];
     const boundary = request.content_type?.boundary;
     if (
@@ -74,7 +82,14 @@ export class Multipart extends Middleware {
         else resolve();
       });
 
+      function onNewListener(event: string | symbol): void {
+        if (event !== "readable") return;
+        cleanup();
+        reject(readerConflict());
+      }
+
       function cleanup(): void {
+        request.off("newListener", onNewListener);
         request.off("data", onData);
         stop();
       }
@@ -91,7 +106,10 @@ export class Multipart extends Middleware {
       }
 
       request.on("data", onData);
-      request.resume();
+      request.on("newListener", onNewListener);
+      // Registering listeners can itself trigger user code synchronously.
+      if (request.listenerCount("readable")) onNewListener("readable");
+      else request.resume();
     });
     request.body = parser.finish(expectedLength);
   }

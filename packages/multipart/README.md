@@ -38,7 +38,11 @@ an existing body pass through unchanged.
 
 Run the middleware before reading any bytes from the request stream. It
 resumes a paused stream, but rejects an already consumed or partially read
-stream with HTTP 415. Omit `Content-Encoding` or use `identity` (case-insensitive).
+stream with HTTP 415. A `readable` listener installed before or during parsing
+also causes a 415. The parser leaves the listener in place and sends
+`Connection: close` so the unread upload cannot stall a later request.
+
+Omit `Content-Encoding` or use `identity` (case-insensitive).
 Compressed bodies, unknown encodings and lists of encodings also return 415.
 
 ## Limits

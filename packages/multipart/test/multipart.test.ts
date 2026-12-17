@@ -1,7 +1,7 @@
 /* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepEqual, ok } from "node:assert/strict";
 import { once } from "node:events";
-import { request, type Server } from "node:http";
+import { Agent, request, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import { Binden, Context } from "binden";
@@ -34,8 +34,11 @@ describe("Multipart", () => {
     '--x\r\nContent-Disposition: form-data; name="b"\r\n\r\n2\r\n--x--\r\n';
 
   // Observe cleanup before the server adds any listeners for an early response.
-  function observeParser(parser = multipart()) {
-    const events = ["data", "end", "error", "close"];
+  function observeParser(
+    parser = multipart(),
+    afterStart?: (ct: Context) => void,
+  ) {
+    const events = ["data", "end", "error", "close", "newListener"];
     let observed: Context | undefined;
     let remaining: string[] = [];
     app.use(
@@ -43,7 +46,9 @@ describe("Multipart", () => {
         observed = ct;
         const listeners = events.map((event) => ct.request.listeners(event));
         try {
-          await parser.run(ct);
+          const parsed = parser.run(ct);
+          afterStart?.(ct);
+          await parsed;
         } finally {
           remaining = events.filter((event, i) =>
             ct.request
@@ -60,6 +65,85 @@ describe("Multipart", () => {
       return observed.request;
     };
   }
+
+  for (const timing of ["before", "during setup", "during"] as const) {
+    it(
+      "rejects a competing readable listener " + timing + " parsing",
+      async () => {
+        const reader = () => {};
+        const listen = ({ request }: Context) => {
+          request.on("readable", reader);
+        };
+        if (timing === "before") app.use(listen);
+        if (timing === "during setup") {
+          app.use((ct: Context) => {
+            ct.request.on("newListener", (event) => {
+              if (event === "data") listen(ct);
+            });
+          });
+        }
+        const result = observeParser(multipart(), (ct) => {
+          if (timing === "during") ct.request.once("data", () => listen(ct));
+        });
+        const client = request(url, {
+          method: "POST",
+          headers: { "Content-Type": multipartType },
+          signal: AbortSignal.timeout(2000),
+        });
+        try {
+          const done = once(client, "response");
+          if (timing === "during") {
+            // Leave the upload open after the first part.
+            client.write(first + "--x\r\n");
+          } else client.end(both);
+          const [response] = await done;
+          response.resume();
+          await once(response, "end");
+          deepEqual(response.statusCode, 415);
+          deepEqual(response.headers.connection, "close");
+          const incoming = result();
+          deepEqual(incoming.body, undefined);
+          ok(incoming.listeners("readable").includes(reader));
+          incoming.off("readable", reader);
+        } finally {
+          client.destroy();
+        }
+      },
+    );
+  }
+
+  it("does not reuse a connection blocked by an unread upload", async () => {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    app.use(
+      ({ request }: Context) => {
+        if (request.method === "POST") request.on("readable", () => {});
+      },
+      multipart(),
+      (ct: Context) => ct.send(),
+    );
+
+    try {
+      for (const method of ["POST", "GET"]) {
+        const post = method === "POST";
+        const client = request(url, {
+          method,
+          agent,
+          headers: post ? { "Content-Type": multipartType } : {},
+          signal: AbortSignal.timeout(2000),
+        });
+        const done = once(client, "response");
+        client.end(post ? Buffer.alloc(256 * 1024) : undefined);
+        const [response] = await done;
+        response.resume();
+        await once(response, "end");
+        deepEqual(response.statusCode, post ? 415 : 200);
+        if (post) deepEqual(response.headers.connection, "close");
+        else deepEqual(client.reusedSocket, false);
+      }
+    } finally {
+      agent.destroy();
+    }
+  });
 
   it("resumes an explicitly paused, unread request", async () => {
     app.use((ct: Context) => {
@@ -211,7 +295,7 @@ describe("Multipart", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       deepEqual(ct.request.body, undefined);
       deepEqual(calls, 0);
-      for (const event of ["data", "end", "error", "close"]) {
+      for (const event of ["data", "end", "error", "close", "newListener"]) {
         deepEqual(ct.request.listenerCount(event), 0, event);
       }
     });
