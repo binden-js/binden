@@ -18,6 +18,10 @@ export interface IMultipartOptions extends IMiddlewareParams {
   limits?: IMultipartLimits;
 }
 
+function hasReader(request: Context["request"]): boolean {
+  return request.readableDidRead || request.listenerCount("readable") > 0;
+}
+
 export class Multipart extends Middleware {
   readonly #limits: Limits;
 
@@ -49,18 +53,17 @@ export class Multipart extends Middleware {
     }
 
     function readerConflict(): BindenError {
-      // A readable listener prevents resume() from draining the upload.
-      // Reusing this socket could stall the next request.
+      // A competing reader may leave the upload paused with bytes still
+      // pending. Reusing this socket could stall the next request.
       if (!response.headersSent) response.setHeader("Connection", "close");
       return new BindenError(415);
     }
 
-    if (request.listenerCount("readable")) throw readerConflict();
+    if (hasReader(request)) throw readerConflict();
     const encoding = headers["content-encoding"];
     const boundary = request.content_type?.boundary;
     if (
       !boundary ||
-      request.readableDidRead ||
       (encoding !== undefined && encoding.trim().toLowerCase() !== "identity")
     ) {
       throw new BindenError(415);
@@ -108,8 +111,12 @@ export class Multipart extends Middleware {
       request.on("data", onData);
       request.on("newListener", onNewListener);
       // Registering listeners can itself trigger user code synchronously.
-      if (request.listenerCount("readable")) onNewListener("readable");
-      else request.resume();
+      if (hasReader(request)) {
+        cleanup();
+        reject(readerConflict());
+        return;
+      }
+      request.resume();
     });
     request.body = parser.finish(expectedLength);
   }

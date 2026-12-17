@@ -37,10 +37,10 @@ Requests using GET, HEAD, OPTIONS or TRACE, other media types and requests with
 an existing body pass through unchanged.
 
 Run the middleware before reading any bytes from the request stream. It
-resumes a paused stream, but rejects an already consumed or partially read
-stream with HTTP 415. A `readable` listener installed before or during parsing
-also causes a 415. The parser leaves the listener in place and sends
-`Connection: close` so the unread upload cannot stall a later request.
+resumes a paused, unread stream. If a previous reader has consumed any bytes
+or a `readable` listener is installed before or during parsing, the middleware
+returns HTTP 415 with `Connection: close`. This keeps an unread upload from
+blocking the next request. The middleware preserves other listeners.
 
 Omit `Content-Encoding` or use `identity` (case-insensitive).
 Compressed bodies, unknown encodings and lists of encodings also return 415.

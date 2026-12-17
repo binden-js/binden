@@ -112,38 +112,107 @@ describe("Multipart", () => {
     );
   }
 
-  it("does not reuse a connection blocked by an unread upload", async () => {
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    app.use(
-      ({ request }: Context) => {
-        if (request.method === "POST") request.on("readable", () => {});
-      },
-      multipart(),
-      (ct: Context) => ct.send(),
-    );
-
-    try {
-      for (const method of ["POST", "GET"]) {
-        const post = method === "POST";
+  for (const event of ["end", "close", "data"]) {
+    it(
+      "rejects a synchronous read during registration of " + event,
+      async () => {
+        let consumed: Buffer | null = null;
+        app.use(async ({ request }: Context) => {
+          if (request.readableLength < first.length)
+            await once(request, "readable");
+          function readPrefix(name: string | symbol): void {
+            if (name !== event) return;
+            request.off("newListener", readPrefix);
+            consumed = request.read(first.length);
+          }
+          request.on("newListener", readPrefix);
+        });
+        const result = observeParser();
         const client = request(url, {
-          method,
-          agent,
-          headers: post ? { "Content-Type": multipartType } : {},
+          method: "POST",
+          headers: {
+            "Content-Type": multipartType,
+            "Transfer-Encoding": "chunked",
+          },
           signal: AbortSignal.timeout(2000),
         });
         const done = once(client, "response");
-        client.end(post ? Buffer.alloc(256 * 1024) : undefined);
+        client.end(both);
         const [response] = await done;
         response.resume();
         await once(response, "end");
-        deepEqual(response.statusCode, post ? 415 : 200);
-        if (post) deepEqual(response.headers.connection, "close");
-        else deepEqual(client.reusedSocket, false);
-      }
-    } finally {
-      agent.destroy();
+        deepEqual(consumed, Buffer.from(first));
+        deepEqual(response.statusCode, 415);
+        deepEqual(response.headers.connection, "close");
+        deepEqual(result().body, undefined);
+      },
+    );
+  }
+
+  for (const mode of ["readable", "byte", "pause", "unread"]) {
+    for (const chunked of [false, true]) {
+      it(`handles keep-alive after ${mode} (chunked=${chunked})`, async () => {
+        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+        const payload =
+          first +
+          '--x\r\nContent-Disposition: form-data; name="k"\r\n\r\n' +
+          "x".repeat(256 * 1024) +
+          "\r\n--x--\r\n";
+        const conflict = mode !== "unread";
+        app.use(async ({ request }: Context) => {
+          if (request.method !== "POST") return;
+          if (mode === "readable") request.on("readable", () => {});
+          if (mode === "byte") {
+            while (!request.read(1)) await once(request, "readable");
+          }
+          if (mode === "pause") {
+            await new Promise<void>((resolve) => {
+              request.once("data", () => {
+                request.pause();
+                resolve();
+              });
+            });
+          }
+        });
+        const result = observeParser();
+        try {
+          for (const method of ["POST", "GET"]) {
+            const post = method === "POST";
+            const client = request(url, {
+              method,
+              agent,
+              headers: post
+                ? {
+                    "Content-Type": multipartType,
+                    ...(chunked
+                      ? { "Transfer-Encoding": "chunked" }
+                      : { "Content-Length": Buffer.byteLength(payload) }),
+                  }
+                : {},
+              signal: AbortSignal.timeout(3000),
+            });
+            const done = once(client, "response");
+            client.end(post ? payload : undefined);
+            const [response] = await done;
+            response.resume();
+            await once(response, "end");
+            deepEqual(response.statusCode, post && conflict ? 415 : 200);
+            if (post) {
+              deepEqual(
+                response.headers.connection,
+                conflict ? "close" : "keep-alive",
+              );
+              const { body } = result();
+              if (conflict) deepEqual(body, undefined);
+              else ok(body instanceof FormData);
+            } else deepEqual(client.reusedSocket, !conflict);
+          }
+        } finally {
+          agent.destroy();
+        }
+      });
     }
-  });
+  }
 
   it("resumes an explicitly paused, unread request", async () => {
     app.use((ct: Context) => {
