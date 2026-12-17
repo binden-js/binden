@@ -18,25 +18,27 @@ export function resolveLimits(input: IMultipartLimits = {}): Limits {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new TypeError("Expected multipart limits");
   }
-  const bodySize = input.bodySize ?? 16 * 1024 * 1024;
-  const parts = input.parts ?? 1000;
-  const limits = {
+  const bodySize = "bodySize" in input ? input.bodySize : 16 * 1024 * 1024;
+  const parts = "parts" in input ? input.parts : 1000;
+  const limits: Limits = {
     bodySize,
-    fileSize: input.fileSize ?? bodySize,
-    fieldSize: input.fieldSize ?? 1024 * 1024,
-    fieldNameSize: input.fieldNameSize ?? 100,
-    headerSize: input.headerSize ?? 16 * 1024,
-    headerPairs: input.headerPairs ?? 100,
+    fileSize: "fileSize" in input ? input.fileSize : bodySize,
+    fieldSize: "fieldSize" in input ? input.fieldSize : 1024 * 1024,
+    fieldNameSize: "fieldNameSize" in input ? input.fieldNameSize : 100,
+    headerSize: "headerSize" in input ? input.headerSize : 16 * 1024,
+    headerPairs: "headerPairs" in input ? input.headerPairs : 100,
     parts,
-    files: input.files ?? parts,
-    fields: input.fields ?? parts,
+    files: "files" in input ? input.files : parts,
+    fields: "fields" in input ? input.fields : parts,
   };
-  for (const [key, value] of Object.entries(input)) {
-    if (
-      !Object.hasOwn(limits, key) ||
-      !Number.isSafeInteger(value) ||
-      value < 0
-    ) {
+  for (const key of Reflect.ownKeys(input)) {
+    if (!Object.hasOwn(limits, key)) {
+      throw new TypeError(`Unknown multipart limit: ${String(key)}`);
+    }
+  }
+  // Validate the snapshot, including inherited values, without re-reading getters.
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 0) {
       throw new TypeError(`Invalid multipart limit: ${key}`);
     }
   }

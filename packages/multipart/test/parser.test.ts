@@ -329,6 +329,66 @@ describe("multipart limits", () => {
     deepEqual([limits.fileSize, limits.files, limits.fields], [23, 5, 5]);
   });
 
+  it("validates inherited and non-enumerable limits", () => {
+    class InvalidLimits {
+      get fileSize() {
+        return NaN;
+      }
+    }
+    throws(() => new Multipart({ limits: new InvalidLimits() }), TypeError);
+    for (const key of Object.keys(sizes)) {
+      for (const value of [undefined, null, -1, 0.5, Infinity, "1"]) {
+        const hidden = Object.defineProperty({}, key, { value });
+        throws(() => resolveLimits(hidden), TypeError, key);
+        throws(() => resolveLimits(Object.create(hidden)), TypeError, key);
+      }
+    }
+  });
+
+  it("reads each configured value once and derives defaults from the same values", () => {
+    let bodyReads = 0;
+    let partReads = 0;
+    const limits = resolveLimits({
+      get bodySize() {
+        return ++bodyReads === 1 ? 23 : NaN;
+      },
+      get parts() {
+        return ++partReads === 1 ? 5 : NaN;
+      },
+    });
+    deepEqual([bodyReads, partReads], [1, 1]);
+    deepEqual([limits.bodySize, limits.fileSize], [23, 23]);
+    deepEqual([limits.parts, limits.files, limits.fields], [5, 5, 5]);
+
+    let reads = 0;
+    const invalid = {
+      get files() {
+        return ++reads === 1 ? NaN : 1;
+      },
+    };
+    throws(() => multipart({ limits: invalid }), TypeError);
+    deepEqual(reads, 1);
+  });
+
+  it("applies valid prototype limits and rejects unknown properties without reading them", () => {
+    class Inherited {
+      get bodySize() {
+        return 9;
+      }
+      get parts() {
+        return 0;
+      }
+    }
+    const limits = resolveLimits(new Inherited());
+    deepEqual([limits.fileSize, limits.files, limits.fields], [9, 0, 0]);
+    const unknown = Object.defineProperty({}, "file_size", {
+      get() {
+        throw new Error("unknown option was read");
+      },
+    });
+    throws(() => resolveLimits(unknown), TypeError);
+  });
+
   it("rejects invalid limits and removed options at construction", () => {
     for (const value of [
       -1,
@@ -352,6 +412,10 @@ describe("multipart limits", () => {
       "defParamCharset",
     ]) {
       throws(() => new Multipart({ [key]: false }), TypeError);
+    }
+    for (const limits of [null, "invalid", 1, []]) {
+      // @ts-expect-error exercise invalid JavaScript settings
+      throws(() => multipart({ limits }), TypeError);
     }
     // @ts-expect-error unknown options must also fail at runtime
     throws(() => multipart({ limits: { file_size: 300 } }), TypeError);
