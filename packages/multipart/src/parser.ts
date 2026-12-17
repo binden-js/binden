@@ -5,6 +5,7 @@ import type { Limits } from "./limits.js";
 const headerEnd = Buffer.from("\r\n\r\n");
 const dashes = Buffer.from("--");
 const cr = Buffer.from("\r");
+const empty = Buffer.alloc(0);
 
 // Keep large slices intact for File. Coalesce long runs of tiny fragments so
 // even byte-at-a-time uploads don't retain one Buffer object per byte.
@@ -64,7 +65,7 @@ export class MultipartParser {
   #fields = 0;
   #files = 0;
   #part: Part | undefined;
-  #chunks = new Chunks();
+  #chunks: Chunks | undefined;
   #state: State = "content";
   // The first boundary may start at byte zero. Pretend we already saw CRLF.
   #matched = 2;
@@ -123,8 +124,9 @@ export class MultipartParser {
           ? this.#limits.fieldSize
           : this.#limits.fileSize;
     }
-    if (this.#chunks.size + data.length > limit) throw new BindenError(413);
-    this.#chunks.append(data);
+    const chunks = (this.#chunks ??= new Chunks());
+    if (chunks.size + data.length > limit) throw new BindenError(413);
+    chunks.append(data);
   }
 
   #search(chunk: Buffer, offset: number): number {
@@ -132,6 +134,12 @@ export class MultipartParser {
     if (!this.#matched) {
       const at = chunk.indexOf(token, offset);
       if (at !== -1) {
+        if (this.#state === "headers" && !this.#chunks) {
+          if (at - offset + headerEnd.length > this.#limits.headerSize)
+            throw new BindenError(413);
+          this.#found(chunk.subarray(offset, at));
+          return at + headerEnd.length;
+        }
         this.#append(chunk.subarray(offset, at));
         this.#found();
         return at + token.length;
@@ -165,12 +173,15 @@ export class MultipartParser {
     return offset;
   }
 
-  #found(): void {
+  #found(headers?: Buffer): void {
     if (this.#state === "content") {
       this.#state = "suffix";
       return;
     }
-    this.#part = parseHeaders(this.#chunks.bytes(), this.#limits);
+    this.#part = parseHeaders(
+      headers ?? this.#chunks?.bytes() ?? empty,
+      this.#limits,
+    );
     if (this.#part.filename === undefined) {
       if (++this.#fields > this.#limits.fields) throw new BindenError(413);
     } else if (++this.#files > this.#limits.files) {
@@ -231,10 +242,10 @@ export class MultipartParser {
       if (filename !== undefined) {
         this.#form.append(
           name,
-          new File(this.#chunks.buffers, filename, { type }),
+          new File(this.#chunks?.buffers ?? [], filename, { type }),
         );
       } else {
-        const data = this.#chunks.bytes();
+        const data = this.#chunks?.bytes() ?? empty;
         try {
           const decoder =
             charset === "utf-8" || charset === "utf8"
@@ -250,7 +261,7 @@ export class MultipartParser {
           throw new BindenError(415, { cause });
         }
       }
-      this.#chunks = new Chunks();
+      this.#chunks = undefined;
       this.#part = undefined;
     }
     if (this.#dashes === 2) {
