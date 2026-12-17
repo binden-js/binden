@@ -48,6 +48,9 @@ const prior = readFileSync(
 );
 const changelog = `# Changelog\n\n${plan.notes.trim()}\n\n${prior.replace(/^# Changelog\s*/u, "")}`;
 writeFileSync(join(output, "CHANGELOG.md"), changelog);
+const previews = JSON.parse(
+  npm(["pack", "--dry-run", "--workspaces", "--json", "--ignore-scripts"]),
+);
 const archives = paths.map((path) => {
   const [{ name, filename, integrity, files }] = JSON.parse(
     npm(
@@ -77,8 +80,13 @@ const archives = paths.map((path) => {
     throw new Error(`Unexpected files in ${name}`);
   }
   const { main, types } = read(join(path, "package.json"));
+  const preview = previews.find((item) => item.name === name);
+  if (preview?.integrity !== integrity) {
+    throw new Error(`Workspace archive differs for ${name}`);
+  }
   for (const entry of [main, types]) {
-    if (!files.some((file) => file.path === entry.replace(/^\.\//u, ""))) {
+    const member = entry.replace(/^\.\//u, "");
+    if (!files.some((file) => file.path === member)) {
       throw new Error(`Missing ${entry} in ${name}`);
     }
   }
