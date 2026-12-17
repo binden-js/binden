@@ -4,6 +4,14 @@ export interface IContentType {
   boundary?: string | null;
 }
 
+function parameterValue(value: string): string {
+  if (/^[!#$%&'*+.^_\x60|~\w-]+$/u.test(value)) return value;
+  if (/[\x00-\x08\x0a-\x1f\x7f]/u.test(value)) {
+    throw new TypeError("Invalid Content-Type parameter");
+  }
+  return '"' + value.replace(/["\\]/gu, "\\$&") + '"';
+}
+
 export class ContentType implements IContentType {
   readonly #type: string;
   readonly #charset: string | null;
@@ -36,11 +44,13 @@ export class ContentType implements IContentType {
   }
 
   public toString(): string {
-    return typeof this.boundary === "string"
-      ? `${this.type}; boundary=${/^[\w.+-]+$/u.test(this.boundary) ? this.boundary : JSON.stringify(this.boundary)}`
-      : typeof this.charset === "string" && this.charset
-        ? `${this.type}; charset=${this.charset}`
-        : this.type;
+    if (this.boundary !== null) {
+      return `${this.type}; boundary=${parameterValue(this.boundary)}`;
+    }
+    if (this.charset !== null) {
+      return `${this.type}; charset=${parameterValue(this.charset)}`;
+    }
+    return this.type;
   }
 
   public static fromString(input?: string): ContentType | null {

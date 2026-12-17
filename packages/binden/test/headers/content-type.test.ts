@@ -100,6 +100,62 @@ describe("ContentType", () => {
     deepStrictEqual(ContentType.fromString(`  multipart/form-data   `), null);
   });
 
+  it("round-trips quoted charsets including the US-ASCII alias with a colon", () => {
+    const type = ContentType.fromString(
+      'text/plain; charset="ISO_646.irv:1991"',
+    );
+    ok(type);
+    deepStrictEqual(type.charset, "iso_646.irv:1991");
+    deepStrictEqual(type.toString(), 'text/plain; charset="iso_646.irv:1991"');
+    deepStrictEqual(
+      ContentType.fromString(type.toString())?.charset,
+      type.charset,
+    );
+  });
+
+  it("quotes parameter values only when needed and escapes quoted pairs", () => {
+    for (const [charset, expected] of [
+      ["utf-8", "utf-8"],
+      ["x!#$%&'*+.^_\x60|~-", "x!#$%&'*+.^_\x60|~-"],
+      ['a\\b"c', '"a\\\\b\\"c"'],
+      ["a\tb; c", '"a\tb; c"'],
+    ]) {
+      const type = new ContentType({ type: "text/plain", charset });
+      deepStrictEqual(type.toString(), "text/plain; charset=" + expected);
+      deepStrictEqual(
+        ContentType.fromString(type.toString())?.charset,
+        charset,
+      );
+    }
+    for (const [boundary, expected] of [
+      ["a'b", "a'b"],
+      ["a b:c", '"a b:c"'],
+      ["a=b", '"a=b"'],
+    ]) {
+      const type = new ContentType({ type: "multipart/form-data", boundary });
+      deepStrictEqual(
+        type.toString(),
+        "multipart/form-data; boundary=" + expected,
+      );
+      deepStrictEqual(
+        ContentType.fromString(type.toString())?.boundary,
+        boundary,
+      );
+    }
+  });
+
+  it("rejects invalid control characters when serializing parameters", () => {
+    for (const value of ["a\rb", "a\nb", "a\0b", "a\x7fb"]) {
+      const text = new ContentType({ type: "text/plain", charset: value });
+      const form = new ContentType({
+        type: "multipart/form-data",
+        boundary: value,
+      });
+      throws(() => text.toString(), TypeError);
+      throws(() => form.toString(), TypeError);
+    }
+  });
+
   it("skips empty slots while validating nonempty multipart parameters", () => {
     for (const params of [
       "; boundary=x;",
