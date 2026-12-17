@@ -26,6 +26,47 @@ describe("Multipart", () => {
     await closed;
   });
 
+  for (const [part, option] of [
+    ["field", ""],
+    ["file", '; filename="file.txt"'],
+  ] as const) {
+    it(`settles an interrupted multipart ${part} upload and removes its listeners`, async () => {
+      const reading = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<Context>();
+      let calls = 0;
+      app.use(
+        async (ct: Context) => {
+          ct.request.once("data", () => reading.resolve());
+          try {
+            await new Multipart().run(ct);
+          } finally {
+            settled.resolve(ct);
+          }
+        },
+        () => {
+          calls++;
+        },
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      });
+      client.on("error", () => {});
+      client.write(
+        `--x\r\nContent-Disposition: form-data; name="part"${option}\r\n\r\npartial`,
+      );
+      await reading.promise;
+      client.destroy();
+      const ct = await settled.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      deepEqual(ct.request.body, undefined);
+      deepEqual(calls, 0);
+      for (const event of ["data", "end", "error", "close"]) {
+        deepEqual(ct.request.listenerCount(event), 0, event);
+      }
+    });
+  }
+
   it("Skips when method is `GET`", async () => {
     const message = { success: true };
     const assert = async (ct: Context): Promise<void> => {
@@ -112,25 +153,43 @@ describe("Multipart", () => {
     deepEqual(data, "");
   });
 
-  it("Skips when `multipart/form-data` is missing `boundary`", async () => {
-    const body = "Hello World";
-    const form_data = "multipart/form-data";
-    const assert = async (ct: Context): Promise<void> => {
-      deepEqual(ct.request.headers["content-type"], form_data);
-      ok(typeof ct.request.body === "undefined");
-      await ct.send();
-    };
+  for (const suffix of [
+    "",
+    "; boundary=",
+    '; boundary=""',
+    '; boundary="abc',
+    "; boundary=x; bad",
+    "; boundary=x; boundary=y",
+    '; boundary="bad;"',
+    "; boundary=" + "a".repeat(71),
+  ]) {
+    it("rejects invalid multipart parameters " + suffix, async () => {
+      app.use(multipart(), (ct: Context) => ct.send());
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "multipart/form-data" + suffix },
+        body: "--x--\r\n",
+      });
+      await res.text();
+      deepEqual(res.status, 415);
+    });
+  }
 
-    app.use(multipart(), assert);
-
+  it("accepts boundary after quoted parameters and escaped characters", async () => {
+    app.use(multipart(), (ct: Context) => {
+      ok(ct.request.body instanceof FormData);
+      return ct.json([...ct.request.body.entries()]);
+    });
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": form_data },
-      body,
+      headers: {
+        "Content-Type":
+          'Multipart/Form-Data; note="a;\\"b"; charset=utf-8; Boundary="x=y"',
+      },
+      body: '--x=y\r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--x=y--\r\n',
     });
-    const data = (await response.text()) as unknown;
     deepEqual(response.status, 200);
-    deepEqual(data, "");
+    deepEqual(await response.json(), [["field", "value"]]);
   });
 
   it("Parses body as `FormData`", async () => {
@@ -159,9 +218,13 @@ describe("Multipart", () => {
       ok(context.request.content_type.boundary !== null);
       const { body: actual } = context.request;
       ok(actual instanceof FormData);
-      deepEqual(actual, body);
-      for (const key in actual.keys()) {
-        deepEqual(actual.getAll(key), body.getAll(key));
+      deepEqual([...actual.keys()], [...body.keys()]);
+      for (const key of new Set(actual.keys())) {
+        const values = (form: FormData) =>
+          form
+            .getAll(key)
+            .map((item) => (typeof item === "string" ? item : item.name));
+        deepEqual(values(actual), values(body));
       }
       const [actual_file11, actual_file12] = actual.getAll("file1") as File[];
       deepEqual(actual_file11.name, file11.name);
@@ -200,191 +263,201 @@ describe("Multipart", () => {
     deepEqual(data, "");
   });
 
-  it("Replies with 415 error when FormData reaches the `fields` limit (by default)", async () => {
+  for (const [limit, value, status] of [
+    [3, "ab", 200],
+    [3, "abc", 200],
+    [3, "abcd", 413],
+    [0, "", 200],
+    [0, "a", 413],
+    [4, "аб", 200],
+    [3, "аб", 413],
+    [4, "🙂", 200],
+    [3, "🙂", 413],
+    [undefined, "a".repeat(1024 * 1024), 200],
+    [undefined, "a".repeat(1024 * 1024 + 1), 413],
+  ] as const) {
+    it(`limits each field to ${limit ?? "the default"} bytes (received ${Buffer.byteLength(value)} bytes, ${value.slice(0, 2)})`, async () => {
+      const limits = Object.freeze(
+        limit === undefined ? {} : { fieldSize: limit },
+      );
+      app.use(multipart({ limits }), async (ct: Context) => {
+        ok(ct.request.body instanceof FormData);
+        await ct.json(ct.request.body.getAll("key"));
+      });
+      const body = new FormData();
+      body.append("key", "");
+      body.append("key", value);
+      const result = await fetch(url, { method: "POST", body });
+      deepEqual(result.status, status);
+      if (status === 200) deepEqual(await result.json(), ["", value]);
+    });
+  }
+
+  for (const limits of [
+    { fieldSize: 1 },
+    { fields: 1 },
+    { fileSize: 1 },
+    { files: 1 },
+    { parts: 1 },
+    { bodySize: 16 },
+    { fieldNameSize: 2 },
+    { headerSize: 10 },
+    { headerPairs: 1 },
+    {},
+  ]) {
+    it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
+      let observed: Context | undefined;
+      let calls = 0;
+      app.use(
+        (ct: Context) => {
+          observed = ct;
+        },
+        multipart({ limits }),
+        () => {
+          calls++;
+        },
+      );
+      const body = new FormData();
+      body.append("first", "a");
+      body.append("second", "bb");
+      body.append("file", new File(["ab"], "file.txt"));
+      body.append("file", new File(["cd"], "other.txt"));
+      const options = Object.keys(limits).length
+        ? { body }
+        : {
+            headers: { "content-type": "multipart/form-data; boundary=x" },
+            body: '--x\r\nContent-Disposition: form-data; name="field"\r\n\r\nok\r\n--x\r\ninvalid\r\n\r\n',
+          };
+      const response = await fetch(url, { method: "POST", ...options });
+      deepEqual(response.status, Object.keys(limits).length ? 413 : 415);
+      await response.text();
+      ok(observed);
+      deepEqual(observed.request.body, undefined);
+      deepEqual(calls, 0);
+    });
+  }
+
+  it("preserves wire order across files and fields with repeated names", async () => {
     const body = new FormData();
-    body.append("k1", "v1");
-    body.append("k2", "v2");
-
-    app.use(multipart({ limits: { fields: 1 } }));
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 415);
-  });
-
-  it("Passes an incomplete FormData when it reaches the `fields` limit (`throw_limits = false`)", async () => {
-    const body = new FormData();
-    body.append("k1", "v1");
-    body.append("k2", "v2");
-
-    const assert = (context: Context): Promise<void> => {
-      ok(context.request.body instanceof FormData);
-      deepEqual(context.request.body.getAll("k1"), ["v1"]);
-      ok(context.request.body.get("k2") === null);
-      return context.send();
-    };
-
-    app.use(
-      new Multipart({ config: { limits: { fields: 1 } }, throw_limits: false }),
-      assert,
-    );
-
+    body.append("item", new File(["one"], "a.txt"));
+    body.append("item", "field");
+    body.append("item", new File(["two"], "b.txt"));
+    body.append("other", "last");
+    let parsed: unknown;
+    app.use(multipart(), (ct: Context) => {
+      parsed = ct.request.body;
+      return ct.send();
+    });
     const response = await fetch(url, { method: "POST", body });
     await response.text();
     deepEqual(response.status, 200);
-  });
-
-  it("Replies with 415 error when FormData reaches the `files` limit (by default)", async () => {
-    const body = new FormData();
-    body.append("file1", new File([Buffer.allocUnsafe(50)], "file1.txt"));
-    body.append("file2", new File([Buffer.allocUnsafe(150)], "file2.txt"));
-
-    app.use(multipart({ limits: { files: 1 } }));
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 415);
-  });
-
-  it("Passes an incomplete FormData when it reaches the `files` limit (`throw_limits = false`)", async () => {
-    const body = new FormData();
-    const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
-      type: "application/octet-stream",
-    });
-    const file2 = new File([Buffer.allocUnsafe(150)], "file2.txt", {
-      type: "application/octet-stream",
-    });
-    body.append("file1", file1);
-    body.append("file2", file2);
-
-    const assert = (context: Context): Promise<void> => {
-      ok(context.request.body instanceof FormData);
-
-      const actual_file1 = context.request.body.get("file1");
-      const actual_file2 = context.request.body.get("file2");
-
-      ok(actual_file1 instanceof File);
-      ok(actual_file2 === null);
-
-      deepEqual(actual_file1.name, file1.name);
-      deepEqual(actual_file1.size, file1.size);
-      deepEqual(actual_file1.type, file1.type);
-
-      return context.send();
-    };
-
-    app.use(
-      new Multipart({ config: { limits: { files: 1 } }, throw_limits: false }),
-      assert,
+    ok(parsed instanceof FormData);
+    deepEqual(
+      [...parsed.entries()].map(([name, value]) => [
+        name,
+        typeof value === "string" ? value : value.name,
+      ]),
+      [
+        ["item", "a.txt"],
+        ["item", "field"],
+        ["item", "b.txt"],
+        ["other", "last"],
+      ],
     );
+  });
+  for (const extra of [0, 1]) {
+    it(`counts chunked bytes including the epilogue (extra=${extra})`, async () => {
+      const form =
+        '--x\r\nContent-Disposition: form-data; name="k"\r\n\r\nv\r\n--x--\r\n';
+      const limits = Object.freeze({
+        bodySize: Buffer.byteLength(form),
+        parts: 1,
+      });
+      let observed: Context | undefined;
+      const parser = new Multipart({ limits });
+      const events = ["data", "end", "error", "close"];
+      let remaining: string[] = [];
+      app.use(
+        async (ct: Context) => {
+          observed = ct;
+          const listeners = events.map((event) => ct.request.listeners(event));
+          try {
+            await parser.run(ct);
+          } finally {
+            // Node may add its own end listener when sending an early response.
+            remaining = events.filter((event, i) =>
+              ct.request
+                .listeners(event)
+                .some((fn) => !listeners[i].includes(fn)),
+            );
+          }
+        },
+        (ct: Context) => ct.send(),
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      });
+      const done = once(client, "response");
+      client.write(form);
+      client.end("!".repeat(extra));
+      const [response] = await done;
+      response.resume();
+      await once(response, "end");
+      deepEqual(response.statusCode, extra ? 413 : 200);
+      ok(observed);
+      deepEqual(observed.request.headers["content-length"], undefined);
+      if (extra) deepEqual(observed.request.body, undefined);
+      else {
+        ok(observed.request.body instanceof FormData);
+        deepEqual(observed.request.body.get("k"), "v");
+      }
+      deepEqual(remaining, []);
+    });
+  }
 
-    const response = await fetch(url, { method: "POST", body });
+  it("rejects an excessive Content-Length without waiting for the body", async () => {
+    app.use(multipart({ limits: { bodySize: 10 } }));
+    const client = request(url, {
+      method: "POST",
+      headers: {
+        "content-type": "multipart/form-data; boundary=x",
+        "content-length": 11,
+      },
+    });
+    try {
+      const done = once(client, "response");
+      client.flushHeaders();
+      const [response] = await done;
+      deepEqual(response.statusCode, 413);
+      response.resume();
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it("preserves UTF-8 names, escaped quotes, file types and bytes", async () => {
+    const form = new FormData();
+    const bytes = Buffer.from([255, 0, 13, 10, 45, 45, 127]);
+    form.append('имя;"', "значение");
+    form.append(
+      "файл",
+      new File([bytes], 'снимок".png', { type: "image/png" }),
+    );
+    let parsed: unknown;
+    app.use(multipart(), (ct: Context) => {
+      parsed = ct.request.body;
+      return ct.send();
+    });
+    const response = await fetch(url, { method: "POST", body: form });
     await response.text();
     deepEqual(response.status, 200);
-  });
-
-  it("Replies with 415 error when FormData reaches the `fileSize` limit (by default)", async () => {
-    const body = new FormData();
-    body.append("file1", new File([Buffer.allocUnsafe(50)], "file1.txt"));
-    body.append("file2", new File([Buffer.allocUnsafe(150)], "file2.txt"));
-
-    app.use(multipart({ limits: { fileSize: 100 } }));
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 415);
-  });
-
-  it("Passes an incomplete FormData when it reaches the `fileSize` limit (`throw_limits = false`)", async () => {
-    const body = new FormData();
-    const file1 = new File([Buffer.allocUnsafe(50)], "file1.txt", {
-      type: "application/octet-stream",
-    });
-    const file2 = new File([Buffer.allocUnsafe(150)], "file2.txt", {
-      type: "application/octet-stream",
-    });
-    body.append("file1", file1);
-    body.append("file2", file2);
-
-    const assert = (context: Context): Promise<void> => {
-      ok(context.request.body instanceof FormData);
-
-      const actual_file1 = context.request.body.get("file1");
-      const actual_file2 = context.request.body.get("file2");
-
-      ok(actual_file1 instanceof File);
-      ok(actual_file2 instanceof File);
-
-      deepEqual(actual_file1.name, file1.name);
-      deepEqual(actual_file1.size, file1.size);
-      deepEqual(actual_file1.type, file1.type);
-
-      deepEqual(actual_file2.name, file2.name);
-      deepEqual(actual_file2.size, 100);
-      deepEqual(actual_file2.type, file2.type);
-
-      return context.send();
-    };
-
-    app.use(
-      new Multipart({
-        config: { limits: { fileSize: 100 } },
-        throw_limits: false,
-      }),
-      assert,
-    );
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 200);
-  });
-
-  it("Replies with 415 error when FormData reaches the `parts` limit (by default)", async () => {
-    const body = new FormData();
-    const file = new File(["123"], "file.txt", {
-      type: "plain/txt",
-    });
-    body.append("file", file);
-    body.append("k1", "v1");
-    body.append("k2", "v2");
-
-    app.use(multipart({ limits: { parts: 2 } }));
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 415);
-  });
-
-  it("Passes an incomplete FormData when it reaches the `parts` limit (`throw_limits = false`)", async () => {
-    const body = new FormData();
-    const file = new File(["123"], "file.txt", {
-      type: "plain/txt",
-    });
-    body.append("file", file);
-    body.append("k1", "v1");
-    body.append("k2", "v2");
-
-    const assert = (context: Context): Promise<void> => {
-      ok(context.request.body instanceof FormData);
-
-      const actual_file = context.request.body.get("file");
-      ok(actual_file instanceof File);
-      deepEqual(actual_file.name, file.name);
-      deepEqual(actual_file.size, file.size);
-      deepEqual(actual_file.type, file.type);
-      deepEqual(context.request.body.get("k1"), "v1");
-      deepEqual(context.request.body.get("k2"), null);
-
-      return context.send();
-    };
-
-    app.use(
-      new Multipart({ config: { limits: { parts: 2 } }, throw_limits: false }),
-      assert,
-    );
-
-    const response = await fetch(url, { method: "POST", body });
-    await response.text();
-    deepEqual(response.status, 200);
+    ok(parsed instanceof FormData);
+    deepEqual(parsed.get('имя;"'), "значение");
+    const file = parsed.get("файл");
+    ok(file instanceof File);
+    deepEqual(file.name, 'снимок".png');
+    deepEqual(file.type, "image/png");
+    deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
   });
 });

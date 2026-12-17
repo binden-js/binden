@@ -1,117 +1,88 @@
+import { finished } from "node:stream";
 import {
   BindenError,
   type Context,
   type IMiddlewareParams,
   Middleware,
 } from "binden";
-import busboy, { type BusboyConfig } from "busboy";
+import {
+  resolveLimits,
+  type IMultipartLimits,
+  type Limits,
+} from "./src/limits.js";
+import { MultipartParser } from "./src/parser.js";
 
-export type IMultipartConfig = Omit<BusboyConfig, "headers">;
+export type { IMultipartLimits } from "./src/limits.js";
 
 export interface IMultipartOptions extends IMiddlewareParams {
-  config?: IMultipartConfig;
-  throw_limits?: boolean;
+  limits?: IMultipartLimits;
 }
 
 export class Multipart extends Middleware {
-  readonly #config: IMultipartConfig;
-  readonly #throw_limits: boolean;
+  readonly #limits: Limits;
 
-  public constructor({
-    config = {},
-    throw_limits = true,
-    ...rest
-  }: IMultipartOptions = {}) {
-    super(rest);
-    this.#config = config;
-    this.#throw_limits = throw_limits;
+  public constructor(options: IMultipartOptions = {}) {
+    super(options);
+    if (typeof options !== "object" || Array.isArray(options)) {
+      throw new TypeError("Expected multipart options");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "limits" && key !== "disabled" && key !== "ignore_errors") {
+        throw new TypeError(`Unknown multipart option: ${key}`);
+      }
+    }
+    this.#limits = resolveLimits(options.limits);
   }
 
-  public async run(context: Context): Promise<void> {
-    const { log, request } = context;
-    const { headers, method, content_type } = request;
-
-    /* eslint-disable @typescript-eslint/switch-exhaustiveness-check */
-    switch (method) {
-      case "GET":
-      case "HEAD":
-      case "OPTIONS":
-      case "TRACE":
-        log.trace("Method does not support incoming body", { method });
-        return;
-      default:
-        break;
-    }
-
+  public async run({ request }: Context): Promise<void> {
+    const { method, headers } = request;
     if (
-      typeof content_type?.boundary === "undefined" ||
-      content_type.boundary === null
+      method === "GET" ||
+      method === "HEAD" ||
+      method === "OPTIONS" ||
+      method === "TRACE" ||
+      request.body !== undefined ||
+      headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !==
+        "multipart/form-data"
     ) {
-      log.trace("`Content-Type` is not `multipart/form-data`", {
-        "Content-Type": content_type?.type,
-      });
       return;
     }
 
+    const boundary = request.content_type?.boundary;
+    if (!boundary) throw new BindenError(415);
+    if (Number(headers["content-length"]) > this.#limits.bodySize) {
+      throw new BindenError(413);
+    }
+
+    const parser = new MultipartParser(boundary, this.#limits);
     await new Promise<void>((resolve, reject) => {
-      const fd = new FormData();
-      const bb = busboy({ headers, ...this.#config })
-        .once("error", (cause) => {
-          const message = "`busboy` internal error";
-          reject(new BindenError(415, { message, cause }));
-        })
-        .once("close", () => {
-          request.body = fd;
-          resolve();
-        })
-        .on("field", (name, value) => {
-          fd.append(name, value);
-        })
-        .on("file", (name, stream, { mimeType: type, filename }) => {
-          const chunks: Buffer[] = [];
-          stream
-            .once("close", () => {
-              fd.append(name, new File(chunks, filename, { type }));
-            })
-            .on("data", (chunk: Buffer) => {
-              chunks.push(chunk);
-            })
-            .once("limit", () => {
-              if (this.#throw_limits) {
-                const cause = new Error("`busboy` reached `fileSize` limit ");
-                const error = new BindenError(415, { cause });
-                reject(error);
-              }
-            });
-        })
-        .on("fieldsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached fields limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .on("filesLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached files limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          }
-        })
-        .once("partsLimit", () => {
-          if (this.#throw_limits) {
-            const cause = new Error("`busboy` reached parts limit ");
-            const error = new BindenError(415, { cause });
-            reject(error);
-          } else {
-            request.body = fd;
-            resolve();
-          }
-        });
-      request.pipe(bb);
+      const stop = finished(request, (error) => {
+        cleanup();
+        if (error) reject(new BindenError(415, { cause: error }));
+        else resolve();
+      });
+
+      function cleanup(): void {
+        request.off("data", onData);
+        stop();
+      }
+
+      function onData(chunk: Buffer): void {
+        try {
+          parser.write(chunk);
+        } catch (error) {
+          cleanup();
+          // Drain the remaining bytes without destroying the response socket.
+          request.resume();
+          reject(error);
+        }
+      }
+
+      request.on("data", onData);
     });
+    request.body = parser.finish();
   }
 }
 
-export default (config: IMultipartConfig = {}): Multipart =>
-  new Multipart({ config });
+export default (options?: IMultipartOptions): Multipart =>
+  new Multipart(options);

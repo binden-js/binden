@@ -1,0 +1,300 @@
+import { deepEqual, ok, throws } from "node:assert/strict";
+import { describe, it } from "node:test";
+import { BindenError } from "binden";
+import multipart, { Multipart, type IMultipartLimits } from "../index.js";
+import { resolveLimits } from "../src/limits.js";
+import { MultipartParser } from "../src/parser.js";
+
+const boundary = "abc123";
+const delimiter = "--" + boundary;
+const field = 'Content-Disposition: form-data; name="яб"';
+const file = field + '; filename="мир.txt"\r\nContent-Type: text/plain';
+const end = delimiter + "--";
+
+function part(headers: string, data: string): string {
+  return delimiter + "\r\n" + headers + "\r\n\r\n" + data + "\r\n";
+}
+
+function parse(chunks: Buffer[], limits: IMultipartLimits = {}): FormData {
+  const parser = new MultipartParser(boundary, resolveLimits(limits));
+  for (const chunk of chunks) parser.write(chunk);
+  return parser.finish();
+}
+
+function status(code: number): (error: unknown) => boolean {
+  return (error) => error instanceof BindenError && error.status === code;
+}
+
+function* splits(data: Buffer): Generator<Buffer[]> {
+  for (let i = 0; i <= data.length; i++) {
+    yield [data.subarray(0, i), data.subarray(i)];
+  }
+  yield Array.from(data, (_, i) => data.subarray(i, i + 1));
+}
+
+describe("streaming multipart", () => {
+  it("preserves bytes and order at every split, including single-byte chunks", async () => {
+    const bytes = Buffer.concat([
+      Buffer.from([0xff, 0, 0x0d, 10, 45, 13]),
+      Buffer.from(
+        [
+          "",
+          "abc123",
+          "a--abc123",
+          "--abc12",
+          "--abc123X",
+          "--abc123-",
+          "--abc123--!",
+          "--abc123\t X",
+          "--abc123\rX",
+          "--abc123\r",
+          "--abc123-\r",
+          "tail\r\n",
+        ].join("\r\n"),
+      ),
+    ]);
+    const wire = Buffer.concat([
+      Buffer.from("preamble\r\n" + delimiter + " \t\r\n" + file + "\r\n\r\n"),
+      bytes,
+      Buffer.from(
+        "\r\n" + part(field, "🦊") + part(file, "") + end + "\t \r\nepilogue",
+      ),
+    ]);
+    for (const chunks of splits(wire)) {
+      const form = parse(chunks);
+      deepEqual([...form.keys()], ["яб", "яб", "яб"]);
+      const [one, text, two] = form.getAll("яб");
+      ok(one instanceof File && two instanceof File);
+      deepEqual(one.name, "мир.txt");
+      deepEqual(one.type, "text/plain");
+      deepEqual(Buffer.from(await one.arrayBuffer()), bytes);
+      deepEqual(text, "🦊");
+      deepEqual(two.size, 0);
+    }
+  });
+
+  it("handles repeated partial matches immediately before a real delimiter", () => {
+    for (const tail of [
+      "\r",
+      "\r\n",
+      "\r\n-",
+      "\r\n--abc12",
+      "\r\n--abc123-",
+      "\r\n--abc123\r",
+    ]) {
+      const data = Buffer.from(part(field, tail) + end);
+      for (const chunks of splits(data))
+        deepEqual(parse(chunks).get("яб"), tail);
+    }
+  });
+
+  it("round-trips deterministic random binary data with different chunk sizes", async () => {
+    let seed = 0x12345678;
+    function random(): number {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    }
+    for (let round = 0; round < 60; round++) {
+      const bytes = Buffer.alloc(16384 + (random() % 65536));
+      for (let i = 0; i < bytes.length; i++) bytes[i] = random();
+      for (let i = 100; i < bytes.length - 20; i += 1313) {
+        bytes.write("\r\n--abc123X", i);
+      }
+      const wire = Buffer.concat([
+        Buffer.from(delimiter + "\r\n" + file + "\r\n\r\n"),
+        bytes,
+        Buffer.from("\r\n" + end),
+      ]);
+      const parser = new MultipartParser(
+        boundary,
+        resolveLimits({ fileSize: bytes.length }),
+      );
+      let pos = 0;
+      while (pos < wire.length) {
+        const size =
+          round === 0 ? 1 : 1 + (random() % (round % 2 ? 100 : 65536));
+        parser.write(wire.subarray(pos, pos + size));
+        pos += size;
+      }
+      const result = parser.finish().get("яб");
+      ok(result instanceof File);
+      deepEqual(Buffer.from(await result.arrayBuffer()), bytes);
+    }
+  });
+
+  it("supports quoted parameters, case-insensitive tokens and both path separators", () => {
+    const name = 'a;"b';
+    for (const path of ["C:\\folder\\", "/tmp/", "../"]) {
+      const header =
+        'CoNtent-DisPosition: Form-Data; filename="' +
+        path +
+        'a;b.txt"; NAME = "a;\\"b"';
+      const item = parse([Buffer.from(part(header, "x") + end)]).get(name);
+      ok(item instanceof File);
+      deepEqual(item.name, "a;b.txt");
+    }
+  });
+
+  it("decodes explicit charsets, empty names, filename-less files and plain fields", () => {
+    const wire = Buffer.from(
+      part(
+        'Content-Disposition: form-data; name=""\r\nContent-Type: text/plain; charset="iso-8859-1"',
+        "café",
+      ) +
+        part('Content-Disposition: form-data; name=k; filename=""', "") +
+        part(
+          "Content-Disposition: form-data; name=k\r\nContent-Type: application/octet-stream",
+          "abc",
+        ) +
+        part("Content-Disposition: form-data; name=k", "") +
+        end,
+      "latin1",
+    );
+    const form = parse([wire]);
+    deepEqual(form.get(""), "café");
+    const [a, b, c] = form.getAll("k");
+    ok(a instanceof File && b instanceof File);
+    deepEqual(
+      [a.name, a.size, b.name, b.size, b.type, c],
+      ["", 0, "", 3, "application/octet-stream", ""],
+    );
+  });
+
+  it("rejects malformed UTF-8 in header parameters without changing file data", () => {
+    const wire = Buffer.from(part(field, "value") + end);
+    wire[wire.indexOf("яб")] = 0xff;
+    throws(() => parse([wire]), status(415));
+  });
+
+  it("handles both boundary length extremes and an empty form", () => {
+    for (const length of [1, 70]) {
+      const marker = "-".repeat(length);
+      const parser = new MultipartParser(marker, resolveLimits({ parts: 0 }));
+      for (const byte of Buffer.from("--" + marker + "--"))
+        parser.write(Buffer.of(byte));
+      deepEqual([...parser.finish()], []);
+    }
+  });
+
+  it("rejects incomplete bodies, ambiguous parameters and malformed headers at every split", () => {
+    const broken = [
+      "",
+      "garbage",
+      delimiter,
+      delimiter + "\r\n",
+      part(field, "text"),
+      part(field, "text") + end + "\r",
+      part(field, "text") + end + "oops",
+      ...[
+        "Missing colon",
+        "X-Test: only",
+        "Content-Disposition: form-data",
+        "Content-Disposition: attachment; name=k",
+        'Content-Disposition: form-data; name="abc',
+        field + "; name=b",
+        field + "\r\n" + field,
+        field + "\r\nBad header: a",
+        field + "\r\nX: bad\0value",
+        field + "\r\nContent-Type: text/plain; charset=invalid",
+        field + "\r\nContent-Type: bad",
+        field + "\r\nContent-Type: a/b\r\nContent-Type: a/b",
+        field + "\r\nContent-Transfer-Encoding: base64",
+        field + "; filename*=UTF-8''file.txt",
+      ].map((header) => part(header, "x") + end),
+    ];
+    for (const body of broken) {
+      for (const chunks of splits(Buffer.from(body))) {
+        throws(() => parse(chunks), status(415), body);
+      }
+    }
+  });
+});
+
+describe("multipart limits", () => {
+  const body = Buffer.from(
+    part(field, "🦊") + part(file, "123") + part(file, "") + end,
+  );
+  const sizes: Required<IMultipartLimits> = {
+    bodySize: body.length,
+    fileSize: 3,
+    fieldSize: 4,
+    fieldNameSize: 4,
+    headerSize: Buffer.byteLength(file) + 4,
+    headerPairs: 2,
+    parts: 3,
+    files: 2,
+    fields: 1,
+  };
+  for (const [key, size] of Object.entries(sizes)) {
+    it(
+      key + " is inclusive and counts bytes independently of chunk boundaries",
+      () => {
+        const fragments = Array.from(body, (_, i) => body.subarray(i, i + 1));
+        for (const chunks of [[body], fragments]) {
+          for (const value of [0, size - 1, size, size + 1]) {
+            const run = () => parse(chunks, Object.freeze({ [key]: value }));
+            if (value < size) throws(run, status(413));
+            else deepEqual([...run().keys()], ["яб", "яб", "яб"]);
+          }
+        }
+      },
+    );
+  }
+
+  it("permits an empty file and an empty field at zero byte limits", () => {
+    const form = parse([Buffer.from(part(file, "") + part(field, "") + end)], {
+      fileSize: 0,
+      fieldSize: 0,
+    });
+    const [a, b] = form.getAll("яб");
+    ok(a instanceof File);
+    deepEqual([a.size, b], [0, ""]);
+  });
+
+  it("applies defaults and inherits overridden body and part limits", () => {
+    deepEqual(resolveLimits(), {
+      bodySize: 16777216,
+      fileSize: 16777216,
+      fieldSize: 1048576,
+      fieldNameSize: 100,
+      headerSize: 16384,
+      headerPairs: 100,
+      files: 1000,
+      fields: 1000,
+      parts: 1000,
+    });
+    const limits = resolveLimits({ bodySize: 23, parts: 5 });
+    deepEqual([limits.fileSize, limits.files, limits.fields], [23, 5, 5]);
+  });
+
+  it("rejects invalid limits and removed options at construction", () => {
+    for (const value of [
+      -1,
+      NaN,
+      Infinity,
+      1.2,
+      Number.MAX_SAFE_INTEGER + 1,
+      null,
+      "1",
+    ]) {
+      // @ts-expect-error exercise invalid JavaScript settings
+      throws(() => multipart({ limits: { fileSize: value } }), TypeError);
+    }
+    for (const key of [
+      "throw_limits",
+      "config",
+      "fileHwm",
+      "highWaterMark",
+      "preservePath",
+      "defCharset",
+      "defParamCharset",
+    ]) {
+      throws(() => new Multipart({ [key]: false }), TypeError);
+    }
+    // @ts-expect-error unknown options must also fail at runtime
+    throws(() => multipart({ limits: { file_size: 300 } }), TypeError);
+    ok(multipart({ disabled: true, ignore_errors: true }).disabled);
+  });
+});
