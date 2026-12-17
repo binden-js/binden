@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { Agent, request, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
-import { Binden, Context } from "binden";
+import { Binden, ContentType, Context } from "binden";
 import multipart, { Multipart } from "../index.js";
 
 describe("Multipart", () => {
@@ -455,6 +455,41 @@ describe("Multipart", () => {
     deepEqual(response.status, 200);
     deepEqual(data, "");
   });
+
+  for (const [delimiter, status] of [
+    ["FoO", 200],
+    ["foo", 415],
+  ] as const) {
+    it(
+      "matches the constructed Content-Type boundary against " + delimiter,
+      async () => {
+        const result = observeParser();
+        const type = new ContentType({
+          type: "Multipart/Form-Data",
+          boundary: "FoO",
+        });
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": type.toString() },
+          body: both.replaceAll("--x", "--" + delimiter),
+        });
+        await response.text();
+        deepEqual(response.status, status);
+        const { body } = result();
+        if (status === 415) deepEqual(body, undefined);
+        else {
+          ok(body instanceof FormData);
+          deepEqual(
+            [...body],
+            [
+              ["a", "1"],
+              ["b", "2"],
+            ],
+          );
+        }
+      },
+    );
+  }
 
   it("recognizes only a complete multipart media type", async () => {
     const result = observeParser();

@@ -27,10 +27,10 @@ export class ContentType implements IContentType {
   readonly #boundary: string | null;
 
   public constructor({ type, charset = null, boundary = null }: IContentType) {
-    this.#type = type;
+    this.#type = type.trim().toLowerCase();
     this.#boundary = null;
     this.#charset = null;
-    if (type === "multipart/form-data") {
+    if (this.#type === "multipart/form-data") {
       if (typeof boundary !== "string" || !boundary) {
         throw new TypeError("`boundary` is missing");
       }

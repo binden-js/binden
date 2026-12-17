@@ -40,6 +40,44 @@ describe("ContentType", () => {
     deepStrictEqual(ct.toString(), `${type}; boundary=${boundary}`);
   });
 
+  it("normalizes media types without changing the supplied charset", () => {
+    const text = new ContentType({
+      type: " \tText/Plain\t ",
+      charset: "UTF-8",
+    });
+    deepStrictEqual(text.type, "text/plain");
+    deepStrictEqual(text.charset, "UTF-8");
+    deepStrictEqual(text.toString(), "text/plain; charset=UTF-8");
+    deepStrictEqual(ContentType.fromString(text.toString())?.charset, "utf-8");
+    deepStrictEqual(
+      new ContentType({ type: "Application/JSON" }).type,
+      "application/json",
+    );
+  });
+
+  it("normalizes multipart types and preserves case-sensitive boundaries", () => {
+    for (const type of ["Multipart/Form-Data", "\t MULTIPART/FORM-DATA \t"]) {
+      const value = new ContentType({
+        type,
+        boundary: "FoO",
+        charset: "UTF-8",
+      });
+      deepStrictEqual(value.type, "multipart/form-data");
+      deepStrictEqual(value.boundary, "FoO");
+      deepStrictEqual(value.charset, null);
+      deepStrictEqual(value.toString(), "multipart/form-data; boundary=FoO");
+      const parsed = ContentType.fromString(value.toString());
+      deepStrictEqual(parsed?.type, value.type);
+      deepStrictEqual(parsed?.boundary, value.boundary);
+    }
+  });
+
+  it("validates boundaries even for mixed-case multipart types", () => {
+    const type = "Multipart/Form-Data";
+    throws(() => new ContentType({ type }), TypeError);
+    throws(() => new ContentType({ type, boundary: "FoO " }), TypeError);
+  });
+
   it("uses the same boundary grammar for construction and parsing", () => {
     const type = "multipart/form-data";
     for (const boundary of ["a", "a".repeat(70), " a b", "a'()+,_-./:=?b"]) {
