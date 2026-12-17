@@ -482,19 +482,21 @@ describe("Multipart", () => {
     { fields: 1 },
     { fileSize: 1 },
     { files: 1 },
-    { parts: 1 },
+    { parts: 2 },
     {},
   ]) {
     it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
-      let observed: Context | undefined;
+      let firstRequest: Context["request"] | undefined;
       let calls = 0;
       app.use(
         (ct: Context) => {
-          observed = ct;
+          firstRequest ??= ct.request;
         },
         multipart({ limits }),
-        () => {
+        async (ct: Context) => {
           calls++;
+          ok(ct.request.body instanceof FormData);
+          await ct.json(ct.request.body.getAll("first"));
         },
       );
       const body = new FormData();
@@ -511,9 +513,17 @@ describe("Multipart", () => {
       const response = await fetch(url, { method: "POST", ...options });
       deepEqual(response.status, 415);
       await response.text();
-      ok(observed);
-      deepEqual(observed.request.body, undefined);
+      ok(firstRequest);
+      deepEqual(firstRequest.body, undefined);
       deepEqual(calls, 0);
+
+      const valid = new FormData();
+      valid.append("first", "b");
+      const success = await fetch(url, { method: "POST", body: valid });
+      deepEqual(success.status, 200);
+      deepEqual(await success.json(), ["b"]);
+      deepEqual(calls, 1);
+      deepEqual(firstRequest.body, undefined);
     });
   }
 });
