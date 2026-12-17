@@ -4,6 +4,12 @@ export interface IContentType {
   boundary?: string | null;
 }
 
+const normalized = Symbol("normalized");
+
+function normalizeType(type: string): string {
+  return type.trim().toLowerCase();
+}
+
 function validBoundary(value: string): boolean {
   return (
     value.length > 0 &&
@@ -26,8 +32,12 @@ export class ContentType implements IContentType {
   readonly #charset: string | null;
   readonly #boundary: string | null;
 
-  public constructor({ type, charset = null, boundary = null }: IContentType) {
-    this.#type = type.trim().toLowerCase();
+  public constructor({ type, charset, boundary }: IContentType);
+  public constructor(
+    { type, charset = null, boundary = null }: IContentType,
+    marker: typeof normalized | undefined = undefined,
+  ) {
+    this.#type = marker === normalized ? type : normalizeType(type);
     this.#boundary = null;
     this.#charset = null;
     if (this.#type === "multipart/form-data") {
@@ -71,9 +81,9 @@ export class ContentType implements IContentType {
     }
 
     const separator = input.indexOf(";");
-    const type = (separator < 0 ? input : input.slice(0, separator))
-      .trim()
-      .toLowerCase();
+    const type = normalizeType(
+      separator < 0 ? input : input.slice(0, separator),
+    );
     if (!type) return null;
 
     const form = type === "multipart/form-data";
@@ -98,13 +108,22 @@ export class ContentType implements IContentType {
     if (form) {
       const boundary = parameters.get("boundary");
       if (!boundary || !validBoundary(boundary)) return null;
-      return new ContentType({ type, boundary });
+      return new ParsedContentType({ type, boundary }, normalized);
     }
-    return new ContentType({
-      type,
-      charset: parameters.get("charset")?.toLowerCase() ?? null,
-    });
+    return new ParsedContentType(
+      {
+        type,
+        charset: parameters.get("charset")?.toLowerCase() ?? null,
+      },
+      normalized,
+    );
   }
 }
+
+// Only fromString can pass the normalization marker to the constructor.
+const ParsedContentType: new (
+  options: IContentType,
+  marker: typeof normalized,
+) => ContentType = ContentType;
 
 export default ContentType;

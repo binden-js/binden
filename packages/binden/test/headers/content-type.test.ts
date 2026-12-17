@@ -78,6 +78,57 @@ describe("ContentType", () => {
     throws(() => new ContentType({ type, boundary: "FoO " }), TypeError);
   });
 
+  it("agrees with the constructor on normalized media types and boundaries", () => {
+    for (const type of [
+      "application/json",
+      " Text/Plain\t",
+      "APPLICATION/XML",
+    ]) {
+      const parsed = ContentType.fromString(type);
+      ok(parsed instanceof ContentType);
+      deepStrictEqual(parsed.type, new ContentType({ type }).type);
+    }
+    for (const type of [
+      "multipart/form-data",
+      " \tMultipart/Form-Data ",
+      "MULTIPART/FORM-DATA",
+    ]) {
+      for (const [boundary, wire] of [
+        ["FoO", "FoO"],
+        ["FoO=Bar", '"FoO=Bar"'],
+      ]) {
+        const direct = new ContentType({ type, boundary });
+        const parsed = ContentType.fromString(type + "; boundary=" + wire);
+        ok(parsed instanceof ContentType);
+        deepStrictEqual(parsed.type, direct.type);
+        deepStrictEqual(parsed.boundary, boundary);
+        deepStrictEqual(parsed.toString(), direct.toString());
+      }
+      deepStrictEqual(
+        ContentType.fromString(type + "; boundary=FoO; BOUNDARY=foo"),
+        null,
+      );
+      deepStrictEqual(
+        ContentType.fromString(type + "; boundary=FoO; bad"),
+        null,
+      );
+    }
+  });
+
+  it("does not trust caller-supplied normalization markers", () => {
+    const marker = Symbol("normalized");
+    const options = {
+      type: " \tMultipart/Form-DATA ",
+      normalized: true,
+      marker,
+      [marker]: true,
+    };
+    throws(() => new ContentType(options), TypeError);
+    throws(() => Reflect.construct(ContentType, [options, marker]), TypeError);
+    const value = new ContentType({ ...options, boundary: "FoO" });
+    deepStrictEqual(value.toString(), "multipart/form-data; boundary=FoO");
+  });
+
   it("uses the same boundary grammar for construction and parsing", () => {
     const type = "multipart/form-data";
     for (const boundary of ["a", "a".repeat(70), " a b", "a'()+,_-./:=?b"]) {
