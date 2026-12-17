@@ -28,7 +28,11 @@ const next = (context) => {
 app.use("/formdata", new Router().post(formDataParser, next));
 ```
 
+The default strict mode accepts fields up to and including `fieldSize` bytes (1 MiB by default). A larger field returns HTTP 415.
+
 ### Truncated `FormData`
+
+Busboy truncates by byte count in this mode. A split UTF-8 character can appear as `�` in the decoded field.
 
 Set the `throw_limits` to `false` to avoid throwing errors. `FormData` might be truncated due to `config.limits` (See `busboy` [limits](https://github.com/mscdex/busboy/#api))
 
