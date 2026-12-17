@@ -4,6 +4,10 @@ export interface IContentType {
   boundary?: string | null;
 }
 
+function validBoundary(value: string): boolean {
+  return /^[\w'()+,.\/:=? -]{1,70}$/u.test(value) && !value.endsWith(" ");
+}
+
 function parameterValue(value: string): string {
   if (/^[!#$%&'*+.^_\x60|~\w-]+$/u.test(value)) return value;
   if (/[\x00-\x08\x0a-\x1f\x7f]/u.test(value)) {
@@ -24,6 +28,9 @@ export class ContentType implements IContentType {
     if (type === "multipart/form-data") {
       if (typeof boundary !== "string" || !boundary) {
         throw new TypeError("`boundary` is missing");
+      }
+      if (!validBoundary(boundary)) {
+        throw new TypeError("Invalid multipart boundary");
       }
       this.#boundary = boundary;
     } else if (typeof charset === "string" && charset) {
@@ -85,12 +92,7 @@ export class ContentType implements IContentType {
     }
     if (form) {
       const boundary = parameters.get("boundary");
-      if (
-        !boundary ||
-        !/^[\w'()+,.\/:=? -]{1,70}$/u.test(boundary) ||
-        boundary.endsWith(" ")
-      )
-        return null;
+      if (!boundary || !validBoundary(boundary)) return null;
       return new ContentType({ type, boundary });
     }
     return new ContentType({

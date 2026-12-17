@@ -40,6 +40,35 @@ describe("ContentType", () => {
     deepStrictEqual(ct.toString(), `${type}; boundary=${boundary}`);
   });
 
+  it("uses the same boundary grammar for construction and parsing", () => {
+    const type = "multipart/form-data";
+    for (const boundary of ["a", "a".repeat(70), " a b", "a'()+,_-./:=?b"]) {
+      const value = new ContentType({ type, boundary });
+      deepStrictEqual(
+        ContentType.fromString(value.toString())?.boundary,
+        boundary,
+      );
+    }
+    for (const boundary of [
+      "",
+      "a".repeat(71),
+      "a;b",
+      "a ",
+      " ",
+      "a\tb",
+      "é",
+      "a\\b",
+      'a"b',
+    ]) {
+      throws(() => new ContentType({ type, boundary }), TypeError);
+      const quoted = boundary.replace(/["\\]/gu, "\\$&");
+      deepStrictEqual(
+        ContentType.fromString(type + '; boundary="' + quoted + '"'),
+        null,
+      );
+    }
+  });
+
   it("ContentType.fromString()", () => {
     const input = ` text/html `;
     const parsed = ContentType.fromString(input);
@@ -147,12 +176,11 @@ describe("ContentType", () => {
   it("rejects invalid control characters when serializing parameters", () => {
     for (const value of ["a\rb", "a\nb", "a\0b", "a\x7fb"]) {
       const text = new ContentType({ type: "text/plain", charset: value });
-      const form = new ContentType({
-        type: "multipart/form-data",
-        boundary: value,
-      });
       throws(() => text.toString(), TypeError);
-      throws(() => form.toString(), TypeError);
+      throws(
+        () => new ContentType({ type: "multipart/form-data", boundary: value }),
+        TypeError,
+      );
     }
   });
 
