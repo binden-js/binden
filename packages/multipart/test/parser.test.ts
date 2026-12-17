@@ -73,6 +73,52 @@ describe("streaming multipart", () => {
     }
   });
 
+  it("keeps byte limits at every split of a UTF-8 header and field", () => {
+    const value = "\uFEFFé🦊";
+    const wire = Buffer.from(part(field, value) + end + "\r\n");
+    const headerSize = Buffer.byteLength(field) + 4;
+    const fieldSize = Buffer.byteLength(value);
+    for (const chunks of splits(wire)) {
+      const limits = { headerSize, fieldSize };
+      deepEqual(parse(chunks, limits).get("яб"), value);
+      throws(() => parse(chunks, { headerSize: headerSize - 1 }), status(413));
+      throws(() => parse(chunks, { fieldSize: fieldSize - 1 }), status(413));
+    }
+  });
+
+  it("waits for the complete delimiter line before ending a text field", () => {
+    const marker = "\r\n" + delimiter;
+    const value = "a" + marker + "--!" + marker + "\t X" + marker + "\rZ";
+    const body = part(field, "") + part(field, value) + part(field, "last");
+    for (const suffix of ["", "\r\n", " \t\r\nepilogue"]) {
+      for (const chunks of splits(Buffer.from(body + end + suffix))) {
+        deepEqual(parse(chunks).getAll("яб"), ["", value, "last"]);
+      }
+    }
+  });
+
+  it("isolates header validation and decoding from adjacent binary bytes", async () => {
+    const binary = Buffer.from([0xff, 0, 0xc0, 0x80]);
+    const latin =
+      'Content-Disposition: form-data; name="latin"' +
+      "\r\nContent-Type: text/plain; charset=iso-8859-1";
+    const wire = Buffer.concat([
+      Buffer.from(
+        part(field, "first") + delimiter + "\r\n" + file + "\r\n\r\n",
+      ),
+      binary,
+      Buffer.from("\r\n" + part(latin, "caf\xe9"), "latin1"),
+      Buffer.from(part(field, "last") + end + "\r\n"),
+    ]);
+    for (const chunks of splits(wire)) {
+      const form = parse(chunks);
+      const [first, item, last] = form.getAll("яб");
+      deepEqual([first, form.get("latin"), last], ["first", "café", "last"]);
+      ok(item instanceof File);
+      deepEqual(Buffer.from(await item.arrayBuffer()), binary);
+    }
+  });
+
   it("handles repeated partial matches immediately before a real delimiter", () => {
     for (const tail of [
       "\r",

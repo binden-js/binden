@@ -125,6 +125,12 @@ describe("ContentType", () => {
     };
     throws(() => new ContentType(options), TypeError);
     throws(() => Reflect.construct(ContentType, [options, marker]), TypeError);
+    const invalid = { ...options, boundary: "FoO " };
+    throws(() => Reflect.construct(ContentType, [invalid, marker]), TypeError);
+    throws(
+      () => Reflect.construct(ContentType, [invalid, Symbol.for("normalized")]),
+      TypeError,
+    );
     const value = new ContentType({ ...options, boundary: "FoO" });
     deepStrictEqual(value.toString(), "multipart/form-data; boundary=FoO");
   });
