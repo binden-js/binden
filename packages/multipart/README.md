@@ -89,8 +89,9 @@ the number of concurrent requests in mind.
   `%0D` literally. Browsers serialize a quote and the literal text `%22` to
   the same bytes. Both arrive as `%22`. Use `getAll()` for repeated keys.
 - Quoted field names keep backslashes, including doubled and trailing ones.
-  A hand-written header can use `\"` for an interior quote. Both `/` and `\`
-  separate directory components in filenames.
+  In a hand-written header, `name="a\";b=c"` produces the key `a";b=c`.
+  In `name="a\"; filename="x"`, the key ends in a literal backslash and
+  the filename is `x`. Both `/` and `\` separate directory components in filenames.
 - Identify files by the presence of `filename` (including an empty string) or
   a media type of `application/octet-stream`. File bytes are preserved.
 - Drop directory components from filenames. Generate your own storage names

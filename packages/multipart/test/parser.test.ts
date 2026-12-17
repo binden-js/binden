@@ -208,6 +208,35 @@ describe("streaming multipart", () => {
     }
   });
 
+  it("distinguishes escaped quotes from trailing backslashes at every split", () => {
+    for (const [params, name, filename] of [
+      ['name="a\\";b=c"', 'a";b=c'],
+      [
+        'name="a"; filename="photo\\";label=summer.jpg"',
+        "a",
+        'photo";label=summer.jpg',
+      ],
+      ['name="a\\";b=c;v=2"; filename=x', 'a";b=c;v=2', "x"],
+      ['name="a\\"; filename="x"', "a\\", "x"],
+      ['name="a\\" \t; note=1; filename=two', "a\\", "two"],
+      ['name="a\\\\b"; filename="x"', "a\\\\b", "x"],
+      ['name="a%22"; filename="p%22"', "a%22", "p%22"],
+      ['name="a\\";b=c\\";d=e"', 'a";b=c";d=e'],
+    ] as const) {
+      const header = "Content-Disposition: form-data; " + params;
+      for (const chunks of splits(Buffer.from(part(header, "data") + end))) {
+        const form = parse(chunks);
+        deepEqual([...form.keys()], [name], params);
+        const item = form.get(name);
+        if (filename === undefined) deepEqual(item, "data", params);
+        else {
+          ok(item instanceof File, params);
+          deepEqual(item.name, filename, params);
+        }
+      }
+    }
+  });
+
   it("ignores empty Content-Type slots between real part parameters", () => {
     const header =
       'Content-Disposition: form-data; name="test"' +
@@ -247,6 +276,11 @@ describe("streaming multipart", () => {
         "Content-Disposition: form-data",
         "Content-Disposition: attachment; name=k",
         'Content-Disposition: form-data; name="abc',
+        'Content-Disposition: form-data; name="a"junk',
+        'Content-Disposition: form-data; name="a\\";b=',
+        'Content-Disposition: form-data; name="a\\"; filename="open',
+        'Content-Disposition: form-data; name="a\\"; name=duplicate',
+        'Content-Disposition: form-data; name="a\\"; filename=one; filename=two',
         field + "; name=b",
         field + "\r\n" + field,
         field + "\r\nBad header: a",

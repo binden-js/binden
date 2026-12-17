@@ -9,43 +9,85 @@ export interface Part {
   charset: string;
 }
 
-function parameters(
+const key = /;[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*|(?=;|$))/uy;
+const token = /[!#$%&'*+.^_\x60|~\w-]+/uy;
+
+function skipWhitespace(value: string, offset: number): number {
+  while (value[offset] === " " || value[offset] === "\t") offset++;
+  return offset;
+}
+
+// A backslash before a quote may be the last literal character of a name.
+// Look ahead through complete token parameters up to the next quote or EOF.
+// Stopping at the next quote keeps successive lookaheads disjoint.
+function endsDispositionValue(value: string, offset: number): boolean {
+  offset = skipWhitespace(value, offset);
+  while (offset < value.length) {
+    key.lastIndex = offset;
+    if (!key.exec(value)?.[1]) return false;
+    if (value[key.lastIndex] === '"') return true;
+    token.lastIndex = key.lastIndex;
+    if (!token.test(value)) return false;
+    offset = skipWhitespace(value, token.lastIndex);
+  }
+  return true;
+}
+
+function closingQuote(
   value: string,
   start: number,
+  disposition: boolean,
+): number {
+  for (let i = start; i < value.length; i++) {
+    if (!disposition && value[i] === "\\") {
+      i++; // A quoted-pair in Content-Type.
+    } else if (value[i] === '"') {
+      if (
+        !disposition ||
+        value[i - 1] !== "\\" ||
+        endsDispositionValue(value, i + 1)
+      )
+        return i;
+    }
+  }
+  throw new BindenError(415);
+}
+
+function parameters(
+  value: string,
+  offset: number,
   kind: "disposition" | "type",
 ): Map<string, string> {
   const params = new Map<string, string>();
-  const key = /;[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*|(?=;|$))/uy;
-  const token = /([!#$%&'*+.^_\x60|~\w-]+)[ \t]*(?=;|$)/uy;
-  // FormData sends literal backslashes. Close at the first quote followed
-  // by another parameter or EOF, even if the name ends in a backslash.
-  // Only an interior quote needs a preceding backslash.
-  const quoted =
-    kind === "disposition"
-      ? /"((?:[^"]|(?<=\\)")*?)"[ \t]*(?=;[ \t]*[!#$%&'*+.^_\x60|~\w-]+[ \t]*=|$)/uy
-      : /"((?:[^"\\]|\\.)*)"[ \t]*(?=;|$)/uy;
-  key.lastIndex = start;
-  while (key.lastIndex < value.length) {
+  while (offset < value.length) {
+    key.lastIndex = offset;
     const match = key.exec(value);
     if (!match) throw new BindenError(415);
+    offset = key.lastIndex;
     if (match[1] === undefined) {
       if (kind === "type") continue;
       throw new BindenError(415);
     }
     const name = match[1].toLowerCase();
     if (params.has(name)) throw new BindenError(415);
-    const pattern = value[key.lastIndex] === '"' ? quoted : token;
-    pattern.lastIndex = key.lastIndex;
-    const param = pattern.exec(value);
-    if (!param) throw new BindenError(415);
-    key.lastIndex = pattern.lastIndex;
-    const text = param[1];
-    params.set(
-      name,
-      kind === "disposition"
-        ? text.replace(/\\"/gu, '"')
-        : text.replace(/\\(.)/gu, "$1"),
-    );
+
+    if (value[offset] === '"') {
+      const end = closingQuote(value, offset + 1, kind === "disposition");
+      const text = value.slice(offset + 1, end);
+      params.set(
+        name,
+        kind === "disposition"
+          ? text.replace(/\\"/gu, '"')
+          : text.replace(/\\(.)/gu, "$1"),
+      );
+      offset = end + 1;
+    } else {
+      token.lastIndex = offset;
+      if (!token.test(value)) throw new BindenError(415);
+      params.set(name, value.slice(offset, token.lastIndex));
+      offset = token.lastIndex;
+    }
+    offset = skipWhitespace(value, offset);
   }
   return params;
 }
