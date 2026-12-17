@@ -18,8 +18,17 @@ export interface IMultipartOptions extends IMiddlewareParams {
   limits?: IMultipartLimits;
 }
 
+const multipartType = /^\s*multipart\/form-data\s*(?:;|$)/iu;
+
 function hasReader(request: Context["request"]): boolean {
   return request.readableDidRead || request.listenerCount("readable") > 0;
+}
+
+function readerConflict({ response }: Context): BindenError {
+  // A competing reader may leave the upload paused with bytes still
+  // pending. Reusing this socket could stall the next request.
+  if (!response.headersSent) response.setHeader("Connection", "close");
+  return new BindenError(415);
 }
 
 export class Multipart extends Middleware {
@@ -38,7 +47,8 @@ export class Multipart extends Middleware {
     this.#limits = resolveLimits(options.limits);
   }
 
-  public async run({ request, response }: Context): Promise<void> {
+  public async run(context: Context): Promise<void> {
+    const { request } = context;
     const { method, headers } = request;
     if (
       method === "GET" ||
@@ -46,20 +56,12 @@ export class Multipart extends Middleware {
       method === "OPTIONS" ||
       method === "TRACE" ||
       request.body !== undefined ||
-      headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !==
-        "multipart/form-data"
+      !multipartType.test(headers["content-type"] ?? "")
     ) {
       return;
     }
 
-    function readerConflict(): BindenError {
-      // A competing reader may leave the upload paused with bytes still
-      // pending. Reusing this socket could stall the next request.
-      if (!response.headersSent) response.setHeader("Connection", "close");
-      return new BindenError(415);
-    }
-
-    if (hasReader(request)) throw readerConflict();
+    if (hasReader(request)) throw readerConflict(context);
     const encoding = headers["content-encoding"];
     const boundary = request.content_type?.boundary;
     if (
@@ -88,7 +90,7 @@ export class Multipart extends Middleware {
       function onNewListener(event: string | symbol): void {
         if (event !== "readable") return;
         cleanup();
-        reject(readerConflict());
+        reject(readerConflict(context));
       }
 
       function cleanup(): void {
@@ -113,7 +115,7 @@ export class Multipart extends Middleware {
       // Registering listeners can itself trigger user code synchronously.
       if (hasReader(request)) {
         cleanup();
-        reject(readerConflict());
+        reject(readerConflict(context));
         return;
       }
       request.resume();

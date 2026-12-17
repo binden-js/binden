@@ -456,6 +456,32 @@ describe("Multipart", () => {
     deepEqual(data, "");
   });
 
+  it("recognizes only a complete multipart media type", async () => {
+    const result = observeParser();
+    for (const type of [
+      "multipart/form-datax",
+      "text/plain; note=multipart/form-data",
+      "multipart/form-data extra",
+    ]) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": type },
+        body: both,
+      });
+      await response.text();
+      deepEqual(response.status, 200);
+      deepEqual(result().body, undefined);
+    }
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "Multipart/Form-DATA \t; boundary=x" },
+      body: both,
+    });
+    await response.text();
+    deepEqual(response.status, 200);
+    ok(result().body instanceof FormData);
+  });
+
   for (const suffix of [
     "",
     "; boundary=",
