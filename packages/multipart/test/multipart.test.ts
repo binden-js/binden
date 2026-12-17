@@ -553,6 +553,35 @@ describe("Multipart", () => {
     });
   }
 
+  for (const [fileSize, value, status] of [
+    [3, "ab", 200],
+    [3, "abc", 200],
+    [3, "abcd", 413],
+    [0, "", 200],
+    [0, "a", 413],
+    [3, "аб", 413],
+    [4, "аб", 200],
+  ] as const) {
+    it(`limits files to ${fileSize} bytes (received ${Buffer.byteLength(value)})`, async () => {
+      const result = observeParser(
+        new Multipart({ limits: Object.freeze({ fileSize }) }),
+      );
+      const body = new FormData();
+      body.append("file", new File([value], "sample.txt"));
+      const response = await fetch(url, { method: "POST", body });
+      await response.text();
+      deepEqual(response.status, status);
+      const parsed = result().body;
+      if (status === 413) deepEqual(parsed, undefined);
+      else {
+        ok(parsed instanceof FormData);
+        const file = parsed.get("file");
+        ok(file instanceof File);
+        deepEqual(Buffer.from(await file.arrayBuffer()), Buffer.from(value));
+      }
+    });
+  }
+
   for (const limits of [
     { fieldSize: 1 },
     { fields: 1 },
@@ -566,15 +595,17 @@ describe("Multipart", () => {
     {},
   ]) {
     it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
-      let observed: Context | undefined;
+      let firstRequest: Context["request"] | undefined;
       let calls = 0;
       app.use(
         (ct: Context) => {
-          observed = ct;
+          firstRequest ??= ct.request;
         },
         multipart({ limits }),
-        () => {
+        async (ct: Context) => {
           calls++;
+          ok(ct.request.body instanceof FormData);
+          await ct.json(ct.request.body.getAll("k"));
         },
       );
       const body = new FormData();
@@ -591,9 +622,24 @@ describe("Multipart", () => {
       const response = await fetch(url, { method: "POST", ...options });
       deepEqual(response.status, Object.keys(limits).length ? 413 : 415);
       await response.text();
-      ok(observed);
-      deepEqual(observed.request.body, undefined);
+      ok(firstRequest);
+      deepEqual(firstRequest.body, undefined);
       deepEqual(calls, 0);
+
+      // The smallest body and header limits can only fit an empty form.
+      const empty = "bodySize" in limits || "headerSize" in limits;
+      const valid = new FormData();
+      valid.append("k", "b");
+      const success = await fetch(url, {
+        method: "POST",
+        ...(empty
+          ? { headers: { "Content-Type": multipartType }, body: "--x--\r\n" }
+          : { body: valid }),
+      });
+      deepEqual(success.status, 200);
+      deepEqual(await success.json(), empty ? [] : ["b"]);
+      deepEqual(calls, 1);
+      deepEqual(firstRequest.body, undefined);
     });
   }
 
