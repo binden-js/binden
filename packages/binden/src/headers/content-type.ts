@@ -44,7 +44,7 @@ export class ContentType implements IContentType {
       if (typeof boundary !== "string" || !boundary) {
         throw new TypeError("`boundary` is missing");
       }
-      if (!validBoundary(boundary)) {
+      if (marker !== normalized && !validBoundary(boundary)) {
         throw new TypeError("Invalid multipart boundary");
       }
       this.#boundary = boundary;
@@ -120,7 +120,7 @@ export class ContentType implements IContentType {
   }
 }
 
-// Only fromString can pass the normalization marker to the constructor.
+// Only fromString passes this marker, after normalizing the type and validating any boundary.
 const ParsedContentType: new (
   options: IContentType,
   marker: typeof normalized,
