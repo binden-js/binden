@@ -9,7 +9,12 @@ const cr = Buffer.from("\r");
 // Keep large slices intact for File. Coalesce long runs of tiny fragments so
 // even byte-at-a-time uploads don't retain one Buffer object per byte.
 class Chunks {
-  readonly buffers: Buffer[] = [];
+  #first?: Buffer;
+  #buffers?: Buffer[];
+
+  get buffers(): Buffer[] {
+    return this.#buffers ?? (this.#first ? [this.#first] : []);
+  }
   size = 0;
   #page?: Buffer;
   #used = 0;
@@ -17,9 +22,14 @@ class Chunks {
   append(data: Buffer): void {
     if (!data.length) return;
     this.size += data.length;
-    if (data.length >= 4096 || this.buffers.length < 8) {
+    if (!this.#first) {
+      this.#first = data;
+      return;
+    }
+    const buffers = (this.#buffers ??= [this.#first]);
+    if (data.length >= 4096 || buffers.length < 8) {
       this.#used = 0;
-      this.buffers.push(data);
+      buffers.push(data);
       return;
     }
     if (
@@ -29,17 +39,17 @@ class Chunks {
     ) {
       this.#page = Buffer.allocUnsafe(4096);
       this.#used = 0;
-      this.buffers.push(this.#page);
+      buffers.push(this.#page);
     }
     data.copy(this.#page, this.#used);
     this.#used += data.length;
-    this.buffers[this.buffers.length - 1] = this.#page.subarray(0, this.#used);
+    buffers[buffers.length - 1] = this.#page.subarray(0, this.#used);
   }
 
   bytes(): Buffer {
-    return this.buffers.length === 1
-      ? this.buffers[0]
-      : Buffer.concat(this.buffers, this.size);
+    return this.#buffers
+      ? Buffer.concat(this.#buffers, this.size)
+      : (this.#first ?? Buffer.alloc(0));
   }
 }
 

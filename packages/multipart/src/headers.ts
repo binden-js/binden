@@ -102,8 +102,9 @@ export function parseHeaders(data: Buffer, limits: Limits): Part {
     /^Content-Disposition: form-data; name="([^"\x00-\x1f\x7f]*)"$/u.exec(text);
   if (field) {
     const name = field[1];
-    if (Buffer.byteLength(name) > limits.fieldNameSize)
-      throw new BindenError(413);
+    // Outside the captured name this exact header contains only ASCII.
+    const nameBytes = data.length - (text.length - name.length);
+    if (nameBytes > limits.fieldNameSize) throw new BindenError(413);
     return { name, type: "", charset: "utf-8" };
   }
   const lines = text.split(

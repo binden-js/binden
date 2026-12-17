@@ -190,6 +190,29 @@ describe("streaming multipart", () => {
     deepEqual(parse([wire]).get("test"), "ok");
   });
 
+  it("counts UTF-8 name bytes equally on the simple and general header paths", () => {
+    for (const name of [
+      "",
+      "a",
+      "яб",
+      "🦊",
+      "a%22",
+      "a\\",
+      "\uFEFFx",
+      "\uFFFD",
+    ]) {
+      const size = Buffer.byteLength(name);
+      for (const suffix of ["", "; note=more"]) {
+        const header =
+          'Content-Disposition: form-data; name="' + name + '"' + suffix;
+        const wire = Buffer.from(part(header, "ok") + end);
+        deepEqual(parse([wire], { fieldNameSize: size }).get(name), "ok");
+        if (size)
+          throws(() => parse([wire], { fieldNameSize: size - 1 }), status(413));
+      }
+    }
+  });
+
   it("preserves literal name bytes when enforcing fieldNameSize", () => {
     const wire = Buffer.from(
       part('Content-Disposition: form-data; name="%22"', "ok") + end,
