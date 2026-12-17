@@ -140,6 +140,25 @@ export class MultipartParser {
           this.#found(chunk.subarray(offset, at));
           return at + headerEnd.length;
         }
+        if (
+          !this.#chunks &&
+          this.#part &&
+          this.#part.filename === undefined &&
+          (this.#part.charset === "utf-8" || this.#part.charset === "utf8")
+        ) {
+          // Only consume a complete delimiter line. Split, padded and false
+          // matches still need the suffix state to decide what belongs to the field.
+          const suffix = at + token.length;
+          const closing = chunk[suffix] === 45 && chunk[suffix + 1] === 45;
+          const lineEnd = closing ? suffix + 2 : suffix;
+          if (chunk[lineEnd] === 13 && chunk[lineEnd + 1] === 10) {
+            if (at - offset > this.#limits.fieldSize)
+              throw new BindenError(413);
+            if (closing) this.#dashes = 2;
+            this.#delimiter(chunk, offset, at);
+            return lineEnd + 2;
+          }
+        }
         this.#append(chunk.subarray(offset, at));
         this.#found();
         return at + token.length;
@@ -187,7 +206,7 @@ export class MultipartParser {
     } else if (++this.#files > this.#limits.files) {
       throw new BindenError(413);
     }
-    this.#chunks = new Chunks();
+    this.#chunks = undefined;
     this.#state = "content";
   }
 
@@ -236,7 +255,7 @@ export class MultipartParser {
     this.#cr = false;
   }
 
-  #delimiter(): void {
+  #delimiter(chunk?: Buffer, start?: number, end?: number): void {
     if (this.#part) {
       const { name, filename, type, charset } = this.#part;
       if (filename !== undefined) {
@@ -245,7 +264,7 @@ export class MultipartParser {
           new File(this.#chunks?.buffers ?? [], filename, { type }),
         );
       } else {
-        const data = this.#chunks?.bytes() ?? empty;
+        const data = chunk ?? this.#chunks?.bytes() ?? empty;
         try {
           const decoder =
             charset === "utf-8" || charset === "utf8"
@@ -254,7 +273,7 @@ export class MultipartParser {
           // Buffer preserves the BOM for every UTF-8 alias.
           const text =
             !decoder || decoder.encoding === "utf-8"
-              ? data.toString("utf8")
+              ? data.toString("utf8", start, end)
               : decoder.decode(data);
           this.#form.append(name, text);
         } catch (cause) {
