@@ -831,6 +831,61 @@ describe("Multipart", () => {
     });
   }
 
+  for (const parts of [0, 2]) {
+    it("rejects an unfinished extra file at parts=" + parts, async () => {
+      const result = observeParser(
+        multipart({ limits: Object.freeze({ parts }) }),
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "Content-Type": multipartType },
+        signal: AbortSignal.timeout(3000),
+      });
+      const file =
+        '--x\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nb';
+      try {
+        const response = once(client, "response");
+        if (parts) client.write(first + file + "\r\n");
+        // Leave the extra file open. The parser must reject it before the next boundary.
+        client.write(file);
+        const [res] = await response;
+        res.resume();
+        deepEqual(res.statusCode, 413);
+        deepEqual(result().body, undefined);
+      } finally {
+        client.destroy();
+      }
+    });
+  }
+
+  for (const [parts, extra, status] of [
+    [2, false, 200],
+    [2, true, 413],
+    [3, true, 200],
+    [0, false, 413],
+  ] as const) {
+    it(`allows ${parts} parts (received ${extra ? 3 : 2})`, async () => {
+      const result = observeParser(new Multipart({ limits: { parts } }));
+      const form = new FormData();
+      form.append("field", "first");
+      form.append("file", new File(["last"], "file.txt"));
+      if (extra) form.append("extra", "third");
+      const response = await fetch(url, { method: "POST", body: form });
+      await response.text();
+      deepEqual(response.status, status);
+      const { body } = result();
+      if (status === 413) deepEqual(body, undefined);
+      else {
+        ok(body instanceof FormData);
+        deepEqual(body.get("field"), "first");
+        const file = body.get("file");
+        ok(file instanceof File);
+        deepEqual(await file.text(), "last");
+        deepEqual(body.get("extra"), extra ? "third" : null);
+      }
+    });
+  }
+
   it("rejects an excessive Content-Length without waiting for the body", async () => {
     app.use(multipart({ limits: { bodySize: 10 } }));
     const client = request(url, {
