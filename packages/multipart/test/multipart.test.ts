@@ -325,6 +325,32 @@ describe("Multipart", () => {
     });
   }
 
+  for (const type of [
+    multipartType + ";",
+    multipartType + ";; note=1",
+    "multipart/form-data; ; boundary=x",
+  ]) {
+    it("accepts empty parameter slots in " + type, async () => {
+      const result = observeParser();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": type },
+        body: both,
+      });
+      await response.text();
+      deepEqual(response.status, 200);
+      const { body } = result();
+      ok(body instanceof FormData);
+      deepEqual(
+        [...body],
+        [
+          ["a", "1"],
+          ["b", "2"],
+        ],
+      );
+    });
+  }
+
   it("accepts boundary after quoted parameters and escaped characters", async () => {
     app.use(multipart(), (ct: Context) => {
       ok(ct.request.body instanceof FormData);
@@ -565,10 +591,32 @@ describe("Multipart", () => {
     }
   });
 
-  it("preserves UTF-8 names, escaped quotes, file types and bytes", async () => {
+  it("preserves literal percent sequences and backslashes in FormData", async () => {
+    const form = new FormData();
+    const names = ["a%22", "a%0A", "a%0D", "a%0a", "a\\", "a\\\\b", "a\\b"];
+    for (const name of names) form.append(name, name);
+    form.append("a\\", new File(["one"], "100%0a.txt"));
+    form.append("a\\\\b", new File(["two"], "a%22%0D%0A.txt"));
+    const result = observeParser();
+    const response = await fetch(url, { method: "POST", body: form });
+    await response.text();
+    deepEqual(response.status, 200);
+    const { body } = result();
+    ok(body instanceof FormData);
+    deepEqual([...body.keys()], [...form.keys()]);
+    for (const name of names) deepEqual(body.get(name), name);
+    const [, one] = body.getAll("a\\");
+    const [, two] = body.getAll("a\\\\b");
+    ok(one instanceof File && two instanceof File);
+    deepEqual(one.name, "100%0a.txt");
+    deepEqual(two.name, "a%22%0D%0A.txt");
+  });
+
+  it("keeps identical wire names together and preserves UTF-8, file types and bytes", async () => {
     const form = new FormData();
     const bytes = Buffer.from([255, 0, 13, 10, 45, 45, 127]);
     form.append('имя;"', "значение");
+    form.append("имя;%22", "совпадение");
     form.append(
       "файл",
       new File([bytes], 'снимок".png', { type: "image/png" }),
@@ -582,10 +630,10 @@ describe("Multipart", () => {
     await response.text();
     deepEqual(response.status, 200);
     ok(parsed instanceof FormData);
-    deepEqual(parsed.get('имя;"'), "значение");
+    deepEqual(parsed.getAll("имя;%22"), ["значение", "совпадение"]);
     const file = parsed.get("файл");
     ok(file instanceof File);
-    deepEqual(file.name, 'снимок".png');
+    deepEqual(file.name, "снимок%22.png");
     deepEqual(file.type, "image/png");
     deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
   });

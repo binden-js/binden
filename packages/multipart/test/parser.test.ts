@@ -162,6 +162,60 @@ describe("streaming multipart", () => {
     );
   });
 
+  it("keeps a UTF-8 BOM with default, mixed-case and equivalent charset labels", () => {
+    const value = "\uFEFFok";
+    for (const charset of [
+      "",
+      "utf-8",
+      "UTF-8",
+      "Utf8",
+      "utf8",
+      "unicode-1-1-utf-8",
+      "x-unicode20utf8",
+    ]) {
+      const header = charset
+        ? field + "\r\nContent-Type: text/plain; charset=" + charset
+        : field;
+      for (const chunks of splits(Buffer.from(part(header, value) + end))) {
+        deepEqual(parse(chunks).get("яб"), value, charset);
+      }
+    }
+  });
+
+  it("retains TextDecoder BOM handling for UTF-16LE", () => {
+    const header =
+      'Content-Disposition: form-data; name="test"' +
+      "\r\nContent-Type: text/plain; charset=UTF-16LE";
+    const wire = Buffer.from(part(header, "\xff\xfeo\0k\0") + end, "latin1");
+    deepEqual(parse([wire]).get("test"), "ok");
+  });
+
+  it("preserves literal name bytes when enforcing fieldNameSize", () => {
+    const wire = Buffer.from(
+      part('Content-Disposition: form-data; name="%22"', "ok") + end,
+    );
+    throws(() => parse([wire], { fieldNameSize: 2 }), status(413));
+    deepEqual(parse([wire], { fieldNameSize: 3 }).get("%22"), "ok");
+  });
+
+  it("handles escaped inner quotes and literal Windows paths at every split", () => {
+    const header =
+      'Content-Disposition: form-data; name="a\\";b\\"; filename="C:\\dir\\c\\"d.txt"';
+    for (const chunks of splits(Buffer.from(part(header, "ok") + end))) {
+      const item = parse(chunks).get('a";b\\');
+      ok(item instanceof File);
+      deepEqual(item.name, 'c"d.txt');
+    }
+  });
+
+  it("ignores empty Content-Type slots between real part parameters", () => {
+    const header =
+      'Content-Disposition: form-data; name="test"' +
+      '\r\nContent-Type: text/plain; ; note="a;;b";;\tcharset=iso-8859-1;';
+    const wire = Buffer.from(part(header, "caf\xe9") + end, "latin1");
+    deepEqual(parse([wire]).get("test"), "café");
+  });
+
   it("rejects malformed UTF-8 in header parameters without changing file data", () => {
     const wire = Buffer.from(part(field, "value") + end);
     wire[wire.indexOf("яб")] = 0xff;
@@ -199,6 +253,12 @@ describe("streaming multipart", () => {
         field + "\r\nX: bad\0value",
         field + "\r\nContent-Type: text/plain; charset=invalid",
         field + "\r\nContent-Type: bad",
+        field + "\r\nContent-Type: a/b;; bad",
+        field + "\r\nContent-Type: a/b;; charset=",
+        field + "\r\nContent-Type: a/b; charset=utf8;; CHARSET=UTF-8",
+        field + '\r\nContent-Type: a/b; note="open\\"',
+        field + ";",
+        field + ';; filename="x"',
         field + "\r\nContent-Type: a/b\r\nContent-Type: a/b",
         field + "\r\nContent-Transfer-Encoding: base64",
         field + "; filename*=UTF-8''file.txt",

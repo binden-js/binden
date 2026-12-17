@@ -9,28 +9,45 @@ export interface Part {
   charset: string;
 }
 
-function parameters(value: string, start: number): Map<string, string> {
+function parameters(
+  value: string,
+  start: number,
+  kind: "disposition" | "type",
+): Map<string, string> {
   const params = new Map<string, string>();
-  // Anchor each match at the previous parameter's end. Quoted values can
-  // contain semicolons and escaped quotes, including literal Windows paths.
-  const param =
-    /;[ \t]*([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)|"((?:[^"\\]|\\.)*)")[ \t]*(?=;|$)/uy;
-  param.lastIndex = start;
-  while (param.lastIndex < value.length) {
-    const match = param.exec(value);
+  const key = /;[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*|(?=;|$))/uy;
+  const token = /([!#$%&'*+.^_\x60|~\w-]+)[ \t]*(?=;|$)/uy;
+  // FormData sends literal backslashes. Close at the first quote followed
+  // by another parameter or EOF, even if the name ends in a backslash.
+  // Only an interior quote needs a preceding backslash.
+  const quoted =
+    kind === "disposition"
+      ? /"((?:[^"]|(?<=\\)")*?)"[ \t]*(?=;[ \t]*[!#$%&'*+.^_\x60|~\w-]+[ \t]*=|$)/uy
+      : /"((?:[^"\\]|\\.)*)"[ \t]*(?=;|$)/uy;
+  key.lastIndex = start;
+  while (key.lastIndex < value.length) {
+    const match = key.exec(value);
     if (!match) throw new BindenError(415);
-    const key = match[1].toLowerCase();
-    if (params.has(key)) throw new BindenError(415);
-    params.set(key, match[2] ?? match[3].replace(/\\(["\\])/gu, "$1"));
+    if (match[1] === undefined) {
+      if (kind === "type") continue;
+      throw new BindenError(415);
+    }
+    const name = match[1].toLowerCase();
+    if (params.has(name)) throw new BindenError(415);
+    const pattern = value[key.lastIndex] === '"' ? quoted : token;
+    pattern.lastIndex = key.lastIndex;
+    const param = pattern.exec(value);
+    if (!param) throw new BindenError(415);
+    key.lastIndex = pattern.lastIndex;
+    const text = param[1];
+    params.set(
+      name,
+      kind === "disposition"
+        ? text.replace(/\\"/gu, '"')
+        : text.replace(/\\(.)/gu, "$1"),
+    );
   }
   return params;
-}
-
-// HTML form serialization escapes these three characters in quoted names.
-function unescapeName(value: string): string {
-  return value.replace(/%(?:0A|0D|22)/giu, (code) =>
-    String.fromCharCode(Number.parseInt(code.slice(1), 16)),
-  );
 }
 
 export function parseHeaders(data: Buffer, limits: Limits): Part {
@@ -38,11 +55,9 @@ export function parseHeaders(data: Buffer, limits: Limits): Part {
   if (!isUtf8(data)) throw new BindenError(415);
   const text = data.toString();
   // Browser text fields normally have just one header and one quoted name.
-  // Leave escapes, extra parameters and other headers to the general parser.
+  // Only inner quotes, extra parameters and other headers need the general parser.
   const field =
-    /^Content-Disposition: form-data; name="([^"\\%\x00-\x1f\x7f]*)"$/u.exec(
-      text,
-    );
+    /^Content-Disposition: form-data; name="([^"\x00-\x1f\x7f]*)"$/u.exec(text);
   if (field) {
     const name = field[1];
     if (Buffer.byteLength(name) > limits.fieldNameSize)
@@ -79,10 +94,9 @@ export function parseHeaders(data: Buffer, limits: Limits): Part {
   if (!disposition) throw new BindenError(415);
   const form = /^form-data[ \t]*(?=;|$)/iu.exec(disposition);
   if (!form) throw new BindenError(415);
-  const params = parameters(disposition, form[0].length);
-  const rawName = params.get("name");
-  if (rawName === undefined) throw new BindenError(415);
-  const name = unescapeName(rawName);
+  const params = parameters(disposition, form[0].length, "disposition");
+  const name = params.get("name");
+  if (name === undefined) throw new BindenError(415);
   if (Buffer.byteLength(name) > limits.fieldNameSize)
     throw new BindenError(413);
 
@@ -95,17 +109,17 @@ export function parseHeaders(data: Buffer, limits: Limits): Part {
       );
     if (!mime) throw new BindenError(415);
     type = mime[1].toLowerCase();
-    charset = parameters(contentType, mime[0].length).get("charset") ?? charset;
+    charset =
+      parameters(contentType, mime[0].length, "type")
+        .get("charset")
+        ?.toLowerCase() ?? charset;
   }
 
   const filename = params.get("filename");
   if (filename === undefined && params.has("filename*"))
     throw new BindenError(415);
   if (filename !== undefined || type === "application/octet-stream") {
-    const leaf =
-      unescapeName(filename ?? "")
-        .split(/[\\/]/u)
-        .at(-1) ?? "";
+    const leaf = (filename ?? "").split(/[\\/]/u).at(-1) ?? "";
     return {
       name,
       filename: leaf === "." || leaf === ".." ? "" : leaf,

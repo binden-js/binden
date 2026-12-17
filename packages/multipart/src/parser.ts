@@ -226,10 +226,15 @@ export class MultipartParser {
       } else {
         const data = this.#chunks.bytes();
         try {
+          const decoder =
+            charset === "utf-8" || charset === "utf8"
+              ? undefined
+              : new TextDecoder(charset);
+          // Buffer preserves the BOM for every UTF-8 alias.
           const text =
-            charset === "utf-8"
-              ? data.toString()
-              : new TextDecoder(charset).decode(data);
+            !decoder || decoder.encoding === "utf-8"
+              ? data.toString("utf8")
+              : decoder.decode(data);
           this.#form.append(name, text);
         } catch (cause) {
           throw new BindenError(415, { cause });
