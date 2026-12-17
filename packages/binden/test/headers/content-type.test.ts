@@ -100,6 +100,35 @@ describe("ContentType", () => {
     deepStrictEqual(ContentType.fromString(`  multipart/form-data   `), null);
   });
 
+  it("skips empty slots while validating nonempty multipart parameters", () => {
+    for (const params of [
+      "; boundary=x;",
+      "; boundary=x;; note=1",
+      "; ; boundary=x",
+      ";;\tboundary=x; ;",
+    ]) {
+      deepStrictEqual(
+        ContentType.fromString("multipart/form-data" + params)?.boundary,
+        "x",
+      );
+    }
+    deepStrictEqual(
+      ContentType.fromString("text/plain;; charset=UTF-8;")?.charset,
+      "utf-8",
+    );
+    for (const params of [
+      ";; =x",
+      ";; bad",
+      ";; note=",
+      ';; note="abc',
+      ';; note="abc\\"',
+      ";; BOUNDARY=x",
+    ]) {
+      const value = "multipart/form-data; boundary=x" + params;
+      deepStrictEqual(ContentType.fromString(value), null, value);
+    }
+  });
+
   it("parses every parameter, preserving quoted boundaries", () => {
     const type = ContentType.fromString(
       'multipart/form-data; a="x;\\"y"; BOUNDARY="a=b"; charset=utf-8',

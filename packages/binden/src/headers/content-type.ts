@@ -57,7 +57,7 @@ export class ContentType implements IContentType {
     const form = type === "multipart/form-data";
     const parameters = new Map<string, string>();
     const parameter =
-      /;[ \t]*([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)|"((?:[^\x00-\x08\x0a-\x1f\x7f"\\]|\\[\t\x20-\x7e\x80-\xff])*)")[ \t]*(?=;|$)/uy;
+      /;[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)[ \t]*=[ \t]*(?:([!#$%&'*+.^_\x60|~\w-]+)|"((?:[^\x00-\x08\x0a-\x1f\x7f"\\]|\\[\t\x20-\x7e\x80-\xff])*)")[ \t]*)?(?=;|$)/uy;
     parameter.lastIndex = separator < 0 ? input.length : separator;
     while (parameter.lastIndex < input.length) {
       const match = parameter.exec(input);
@@ -65,6 +65,7 @@ export class ContentType implements IContentType {
         if (form) return null;
         break;
       }
+      if (match[1] === undefined) continue; // Empty parameter slot.
       const name = match[1].toLowerCase();
       if (parameters.has(name)) {
         if (form) return null;
