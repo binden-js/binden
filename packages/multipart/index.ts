@@ -68,6 +68,7 @@ export class Multipart extends Middleware {
     const bb = busboy({ headers, ...this.#config });
     const files = new Set<Readable>();
     const fd = new FormData();
+    let parts = 0;
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const fail = (cause: Error): void =>
       reject(new BindenError(415, { cause }));
@@ -82,14 +83,20 @@ export class Multipart extends Middleware {
       .once("close", () => bb.off("error", fail))
       .once("finish", resolve)
       .on("field", (name, value, { valueTruncated }) => {
+        parts++;
         if (valueTruncated) limit("fieldSize");
         fd.append(name, value);
       })
       .on("file", (name, stream, { mimeType: type, filename }) => {
-        const chunks: Buffer[] = [];
         files.add(stream);
+        stream.once("error", fail);
+        // Busboy emits partsLimit only at the end of the extra part.
+        parts++;
+        if (this.#throw_limits && parts === this.#config.limits?.parts)
+          return limit("parts");
+
+        const chunks: Buffer[] = [];
         stream
-          .once("error", fail)
           .once("end", () => {
             files.delete(stream);
             fd.append(name, new File(chunks, filename, { type }));

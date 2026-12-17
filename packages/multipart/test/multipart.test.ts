@@ -561,6 +561,46 @@ describe("Multipart", () => {
     });
   }
 
+  for (const parts of [0, 2]) {
+    it(`rejects an unfinished extra file at parts=${parts}`, async () => {
+      let firstRequest: Context["request"] | undefined;
+      let calls = 0;
+      app.use(
+        (ct: Context) => {
+          firstRequest = ct.request;
+        },
+        multipart({ limits: Object.freeze({ parts }) }),
+        () => {
+          calls++;
+        },
+      );
+
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+        signal: AbortSignal.timeout(3000),
+      });
+      const field =
+        '--x\r\nContent-Disposition: form-data; name="key"\r\n\r\na';
+      const file =
+        '--x\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nb';
+      try {
+        const response = once(client, "response");
+        // Leave the last file open. The parser must reject it before the next boundary.
+        if (parts) client.write(field + "\r\n" + file + "\r\n");
+        client.write(file);
+        const [result] = await response;
+        deepEqual(result.statusCode, 415);
+        result.resume();
+        ok(firstRequest);
+        deepEqual(firstRequest.body, undefined);
+        deepEqual(calls, 0);
+      } finally {
+        client.destroy();
+      }
+    });
+  }
+
   for (const [parts, extra, strict, status] of [
     [2, false, true, 200],
     [2, true, true, 415],
