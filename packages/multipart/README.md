@@ -36,10 +36,19 @@ including the standard `disabled` and `ignore_errors` middleware options.
 Requests using GET, HEAD, OPTIONS or TRACE, other media types and requests with
 an existing body pass through unchanged.
 
+Run the middleware before reading any bytes from the request stream. It
+resumes a paused stream, but rejects an already consumed or partially read
+stream with HTTP 415. Omit `Content-Encoding` or use `identity` (case-insensitive).
+Compressed bodies, unknown encodings and lists of encodings also return 415.
+
 ## Limits
 
 Set any of these properties on `options.limits` (`IMultipartLimits`). Values
-must be nonnegative safe integers. Each maximum is inclusive. For example,
+must be nonnegative safe integers. The constructor reads each limit once and
+validates inherited values as well. Omit a limit to use its default. Explicit
+`null` and `undefined` values are invalid.
+
+Each maximum is inclusive. For example,
 `files: 0` rejects file parts and `fileSize: 0` permits only empty files.
 
 | Property        |    Default | What it counts                                                                |
@@ -54,11 +63,12 @@ must be nonnegative safe integers. Each maximum is inclusive. For example,
 | `files`         |    `parts` | File parts                                                                    |
 | `fields`        |    `parts` | Text fields                                                                   |
 
-The parser checks `Content-Length` when available and counts bytes as they
+The parser checks `Content-Length` before reading and counts bytes as they
 arrive, including for chunked requests. Exceeding any limit raises a
-`BindenError` with status 413. Missing or invalid boundaries, malformed parts,
-unsupported charsets and incomplete uploads raise status 415. An error leaves
-the body unset, even if the application uses `ignore_errors`.
+`BindenError` with status 413. If supplied, `Content-Length` must match the
+final byte count. A length mismatch, missing or invalid boundary, malformed
+part, unsupported charset or incomplete upload raises status 415. An error
+leaves the body unset, even if the application uses `ignore_errors`.
 
 Allow for the multipart framing when setting `bodySize`. A 16 MiB file
 requires a body limit above 16 MiB. Creating a `File` copies its buffers, so
@@ -68,8 +78,15 @@ the number of concurrent requests in mind.
 ## Form data
 
 - Preserve entry order, repeated names, empty strings and empty files.
-- Use UTF-8 for header parameters and text fields. An explicit charset on a
-  field uses Node's `TextDecoder`.
+- Header parameters and text fields use UTF-8 by default. UTF-8 fields keep
+  a leading BOM for every supported UTF-8 label. Other explicit charsets use
+  Node's `TextDecoder`.
+- Field names and filenames keep percent sequences such as `%22`, `%0A` and
+  `%0D` literally. Browsers serialize a quote and the literal text `%22` to
+  the same bytes. Both arrive as `%22`. Use `getAll()` for repeated keys.
+- Quoted field names keep backslashes, including doubled and trailing ones.
+  A hand-written header can use `\"` for an interior quote. Both `/` and `\`
+  separate directory components in filenames.
 - Identify files by the presence of `filename` (including an empty string) or
   a media type of `application/octet-stream`. File bytes are preserved.
 - Drop directory components from filenames. Generate your own storage names
