@@ -124,12 +124,45 @@ npm test -w @binden/multipart
 node --expose-gc scripts/benchmark-multipart.mjs
 ```
 
-To compare revisions, run the same benchmark with the path to another
-checkout's built `packages/multipart/dist/index.js` as the final argument.
-Each checkout needs its own dependencies and built `binden` package.
+## Benchmarking
 
-The benchmark times complete middleware calls over a synthetic 64 KiB-chunk
-stream without network I/O. It reports milliseconds per request across 21
-batches after seven warm-up batches. The memory test allocates fresh buffers
-for a 15 MiB upload and reports the change in `process.memoryUsage().arrayBuffers`
+Build each checkout with its own dependencies. Run the benchmark from the
+workspace root. With no arguments it measures the local middleware using
+a stream of 64 KiB chunks. It validates every fixture before timing it.
+
+```sh
+node --expose-gc scripts/benchmark-multipart.mjs --case ten --rounds 30 \
+  ../baseline/packages/multipart/dist/index.js \
+  packages/multipart/dist/index.js > comparison.json
+node --expose-gc scripts/benchmark-multipart.mjs --mode parser --case unique
+node --expose-gc scripts/benchmark-multipart.mjs --mode http --case mixed
+```
+
+Use `--case ten` to measure ten 32-byte fields with the same name in isolation.
+Other cases are `empty`, `one`, `unique` (ten different names), `thousand`,
+`mixed` (two fields and a 4 KiB file), `small` (64 KiB file) and `large`
+(8 MiB file). The default `all` runs text cases before uploads.
+
+- `--mode middleware` includes request stream creation, Content-Type parsing
+  and conversion to FormData.
+- `--mode parser` feeds buffers directly to MultipartParser. This requires
+  a checkout with the internal parser.
+- `--mode http` uses a local Binden server and one keep-alive connection.
+  Times include the Node HTTP client and server.
+
+Each case calibrates the batch size over 18 warm-up batches targeting 15 ms
+per batch. JSON output includes all 21 measured batch averages in milliseconds
+per request, the median and p90. With multiple paths or rounds, each build
+runs in a fresh process. The launch order rotates and reverses between rounds.
+
+The summary reports the median of run medians and the median of run p90s.
+For each earlier path, `vsLast` compares the last path against that build
+within each round. Negative values mean the last build took less time.
+The 95% intervals use binomial ranks of paired differences and percentage
+changes. Fewer than six rounds give `null` intervals. Use at least 30 rounds
+for the main comparison.
+
+The default middleware run also measures the change in
+`process.memoryUsage().arrayBuffers` with a fresh 15 MiB upload, immediately
 after parsing and after garbage collection with the result retained.
+Peak process RSS is outside this measurement.
