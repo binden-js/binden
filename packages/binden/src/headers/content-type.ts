@@ -5,7 +5,12 @@ export interface IContentType {
 }
 
 function validBoundary(value: string): boolean {
-  return /^[\w'()+,.\/:=? -]{1,70}$/u.test(value) && !value.endsWith(" ");
+  return (
+    value.length > 0 &&
+    value.length <= 70 &&
+    !value.endsWith(" ") &&
+    !/[^\w'()+,.\/:=? -]/u.test(value)
+  );
 }
 
 function parameterValue(value: string): string {
