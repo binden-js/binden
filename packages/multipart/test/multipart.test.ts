@@ -3,6 +3,7 @@ import { deepEqual, ok } from "node:assert/strict";
 import { once } from "node:events";
 import { request, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
 import { Binden, Context } from "binden";
 import multipart, { Multipart } from "../index.js";
 
@@ -25,6 +26,155 @@ describe("Multipart", () => {
     server.closeAllConnections();
     await closed;
   });
+
+  const multipartType = "multipart/form-data; boundary=x";
+  const first = '--x\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n';
+  const both =
+    first +
+    '--x\r\nContent-Disposition: form-data; name="b"\r\n\r\n2\r\n--x--\r\n';
+
+  // Observe cleanup before the server adds any listeners for an early response.
+  function observeParser(parser = multipart()) {
+    const events = ["data", "end", "error", "close"];
+    let observed: Context | undefined;
+    let remaining: string[] = [];
+    app.use(
+      async (ct: Context) => {
+        observed = ct;
+        const listeners = events.map((event) => ct.request.listeners(event));
+        try {
+          await parser.run(ct);
+        } finally {
+          remaining = events.filter((event, i) =>
+            ct.request
+              .listeners(event)
+              .some((fn) => !listeners[i].includes(fn)),
+          );
+        }
+      },
+      (ct: Context) => ct.send(),
+    );
+    return () => {
+      ok(observed);
+      deepEqual(remaining, []);
+      return observed.request;
+    };
+  }
+
+  it("resumes an explicitly paused, unread request", async () => {
+    app.use((ct: Context) => {
+      ct.request.pause();
+    });
+    const result = observeParser();
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": multipartType },
+      body: both,
+      signal: AbortSignal.timeout(2000),
+    });
+    await response.text();
+    deepEqual(response.status, 200);
+    const { body } = result();
+    ok(body instanceof FormData);
+    deepEqual(
+      [...body],
+      [
+        ["a", "1"],
+        ["b", "2"],
+      ],
+    );
+  });
+
+  for (const [encoding, level] of [
+    ["gzip", 0],
+    ["gzip", 6],
+    ["gzip"],
+    ["br"],
+    ["deflate"],
+    ["unknown"],
+    ["identity, gzip"],
+    ["identity, identity"],
+    ["IdEnTiTy"],
+  ] as const) {
+    it(`checks raw Content-Encoding ${encoding} (gzip level ${level ?? "none"})`, async () => {
+      const result = observeParser();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": multipartType,
+          "Content-Encoding": encoding,
+        },
+        body: level === undefined ? both : gzipSync(both, { level }),
+      });
+      await response.text();
+      const { body } = result();
+      if (encoding === "IdEnTiTy") {
+        deepEqual(response.status, 200);
+        ok(body instanceof FormData);
+        deepEqual(
+          [...body],
+          [
+            ["a", "1"],
+            ["b", "2"],
+          ],
+        );
+      } else {
+        deepEqual(response.status, 415);
+        deepEqual(body, undefined);
+      }
+    });
+  }
+
+  for (const chunked of [false, true]) {
+    it(`rejects a request with the first part consumed (chunked=${chunked})`, async () => {
+      app.use(async ({ request: incoming }: Context) => {
+        let prefix = incoming.read(first.length);
+        while (prefix === null) {
+          await once(incoming, "readable");
+          prefix = incoming.read(first.length);
+        }
+        deepEqual(prefix, Buffer.from(first));
+      });
+      const result = observeParser();
+      const client = request(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": multipartType,
+          ...(chunked
+            ? { "Transfer-Encoding": "chunked" }
+            : { "Content-Length": Buffer.byteLength(both) }),
+        },
+        signal: AbortSignal.timeout(2000),
+      });
+      const done = once(client, "response");
+      client.end(both);
+      const [response] = await done;
+      response.resume();
+      await once(response, "end");
+      deepEqual(response.statusCode, 415);
+      deepEqual(result().body, undefined);
+    });
+  }
+
+  for (const delta of [-1, 1]) {
+    it(`checks Content-Length against bytes received (delta=${delta})`, async () => {
+      // Alter the middleware-visible length only, leaving HTTP framing intact.
+      app.use(({ request }: Context) => {
+        request.headers["content-length"] = String(
+          Buffer.byteLength(both) + delta,
+        );
+      });
+      const result = observeParser();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": multipartType },
+        body: both,
+      });
+      await response.text();
+      deepEqual(response.status, 415);
+      deepEqual(result().body, undefined);
+    });
+  }
 
   for (const [part, option] of [
     ["field", ""],
@@ -373,27 +523,7 @@ describe("Multipart", () => {
         bodySize: Buffer.byteLength(form),
         parts: 1,
       });
-      let observed: Context | undefined;
-      const parser = new Multipart({ limits });
-      const events = ["data", "end", "error", "close"];
-      let remaining: string[] = [];
-      app.use(
-        async (ct: Context) => {
-          observed = ct;
-          const listeners = events.map((event) => ct.request.listeners(event));
-          try {
-            await parser.run(ct);
-          } finally {
-            // Node may add its own end listener when sending an early response.
-            remaining = events.filter((event, i) =>
-              ct.request
-                .listeners(event)
-                .some((fn) => !listeners[i].includes(fn)),
-            );
-          }
-        },
-        (ct: Context) => ct.send(),
-      );
+      const result = observeParser(new Multipart({ limits }));
       const client = request(url, {
         method: "POST",
         headers: { "content-type": "multipart/form-data; boundary=x" },
@@ -405,14 +535,13 @@ describe("Multipart", () => {
       response.resume();
       await once(response, "end");
       deepEqual(response.statusCode, extra ? 413 : 200);
-      ok(observed);
-      deepEqual(observed.request.headers["content-length"], undefined);
-      if (extra) deepEqual(observed.request.body, undefined);
+      const { headers, body } = result();
+      deepEqual(headers["content-length"], undefined);
+      if (extra) deepEqual(body, undefined);
       else {
-        ok(observed.request.body instanceof FormData);
-        deepEqual(observed.request.body.get("k"), "v");
+        ok(body instanceof FormData);
+        deepEqual(body.get("k"), "v");
       }
-      deepEqual(remaining, []);
     });
   }
 

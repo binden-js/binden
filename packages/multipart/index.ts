@@ -48,9 +48,21 @@ export class Multipart extends Middleware {
       return;
     }
 
+    const encoding = headers["content-encoding"];
     const boundary = request.content_type?.boundary;
-    if (!boundary) throw new BindenError(415);
-    if (Number(headers["content-length"]) > this.#limits.bodySize) {
+    if (
+      !boundary ||
+      request.readableDidRead ||
+      (encoding !== undefined && encoding.trim().toLowerCase() !== "identity")
+    ) {
+      throw new BindenError(415);
+    }
+    const length = headers["content-length"];
+    const expectedLength = length === undefined ? undefined : Number(length);
+    if (
+      expectedLength !== undefined &&
+      expectedLength > this.#limits.bodySize
+    ) {
       throw new BindenError(413);
     }
 
@@ -79,8 +91,9 @@ export class Multipart extends Middleware {
       }
 
       request.on("data", onData);
+      request.resume();
     });
-    request.body = parser.finish();
+    request.body = parser.finish(expectedLength);
   }
 }
 

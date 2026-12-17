@@ -88,7 +88,10 @@ export class MultipartParser {
     }
   }
 
-  finish(): FormData {
+  finish(expectedLength?: number): FormData {
+    if (expectedLength !== undefined && this.#received !== expectedLength) {
+      throw new BindenError(415);
+    }
     // The final "--" may be followed by EOF instead of a CRLF.
     if (this.#state === "suffix" && this.#dashes === 2 && !this.#cr) {
       this.#delimiter();
