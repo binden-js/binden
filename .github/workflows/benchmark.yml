@@ -2,7 +2,6 @@ name: Benchmark
 
 on:
   pull_request:
-    branches: [main, next, "codex/**"]
   push:
     branches: [main, next]
 

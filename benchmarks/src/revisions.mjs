@@ -5,8 +5,6 @@ export function revisions(event, data, sha, parents) {
   let base, head, prHead;
   if (event === "pull_request") {
     const pr = data.pull_request;
-    if (!/^(main|next|codex\/.+)$/.test(pr.base.ref))
-      throw new Error("Unexpected PR base");
     base = pr.base.sha;
     prHead = pr.head.sha;
     head = sha;

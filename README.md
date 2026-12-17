@@ -63,8 +63,8 @@ imported source, tests, and fixtures with their original Git blobs.
 Use `npm run benchmark -- --base origin/next` to compare your checkout with
 the local tracking ref. The [benchmark guide](benchmarks/README.md) covers
 scenarios, report replay, framework comparisons and stable release checks.
-PRs into `main`, `next` or `codex/**` and pushes to `main` or `next` get a
-GitHub Actions summary and a 90-day artifact. Performance changes are advisory.
+Pull requests to any branch and pushes to `main` or `next` get a GitHub Actions
+summary and a 90-day artifact. Performance changes are advisory.
 Invalid responses and harness failures fail the benchmark job.
 
 ## Logging migration (unreleased)

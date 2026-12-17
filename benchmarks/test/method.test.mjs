@@ -86,7 +86,13 @@ const a = "a".repeat(40),
   b = "b".repeat(40),
   c = "c".repeat(40);
 test("CI matches PR parents, stacked bases and push revisions", () => {
-  for (const ref of ["main", "next", "codex/abc/def"]) {
+  for (const ref of [
+    "main",
+    "next",
+    "feature/example",
+    "fix/parent",
+    "development",
+  ]) {
     const data = { pull_request: { base: { ref, sha: a }, head: { sha: b } } };
     const pr = revisions("pull_request", data, c, [a, b]);
     assert.equal(pr.base, a);
@@ -101,7 +107,7 @@ test("CI matches PR parents, stacked bases and push revisions", () => {
     assert.equal(push.head, b);
     assert.throws(() => revisions("push", data, c, []), /mismatch/);
     assert.throws(() =>
-      revisions("push", { ...data, ref: "refs/heads/codex/foo" }, b, []),
+      revisions("push", { ...data, ref: "refs/heads/feature/example" }, b, []),
     );
   }
 });

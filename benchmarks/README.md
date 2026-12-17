@@ -165,9 +165,9 @@ from performance samples.
 
 ## GitHub Actions
 
-The read-only [workflow](../.github/workflows/benchmark.yml) compares the base
-of PRs targeting `main`, `next` and `codex/**` with GitHub's prospective merge
-after checking both parents. On pushes to `main` and `next` it compares the
+For pull requests to any branch, the read-only [workflow](../.github/workflows/benchmark.yml)
+checks both parents of GitHub's prospective merge and compares it with the
+base commit. On pushes to `main` and `next` it compares the
 event's before and after SHAs. New PR revisions cancel obsolete comparisons.
 Push runs are independent.
 
