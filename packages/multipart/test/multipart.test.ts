@@ -26,6 +26,47 @@ describe("Multipart", () => {
     await closed;
   });
 
+  for (const [part, option] of [
+    ["field", ""],
+    ["file", '; filename="file.txt"'],
+  ] as const) {
+    it(`settles an interrupted multipart ${part} upload and removes its listeners`, async () => {
+      const reading = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<Context>();
+      let calls = 0;
+      app.use(
+        async (ct: Context) => {
+          ct.request.once("data", () => reading.resolve());
+          try {
+            await new Multipart().run(ct);
+          } finally {
+            settled.resolve(ct);
+          }
+        },
+        () => {
+          calls++;
+        },
+      );
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      });
+      client.on("error", () => {});
+      client.write(
+        `--x\r\nContent-Disposition: form-data; name="part"${option}\r\n\r\npartial`,
+      );
+      await reading.promise;
+      client.destroy();
+      const ct = await settled.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      deepEqual(ct.request.body, undefined);
+      deepEqual(calls, 0);
+      for (const event of ["data", "end", "error", "close"]) {
+        deepEqual(ct.request.listenerCount(event), 0, event);
+      }
+    });
+  }
+
   it("Skips when method is `GET`", async () => {
     const message = { success: true };
     const assert = async (ct: Context): Promise<void> => {
@@ -435,4 +476,54 @@ describe("Multipart", () => {
     deepEqual(result.status, 200);
     deepEqual(await result.json(), ["abc", "abc", "а�", "�"]);
   });
+
+  for (const limits of [
+    { fieldSize: 1 },
+    { fields: 1 },
+    { fileSize: 1 },
+    { files: 1 },
+    { parts: 2 },
+    {},
+  ]) {
+    it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
+      let firstRequest: Context["request"] | undefined;
+      let calls = 0;
+      app.use(
+        (ct: Context) => {
+          firstRequest ??= ct.request;
+        },
+        multipart({ limits }),
+        async (ct: Context) => {
+          calls++;
+          ok(ct.request.body instanceof FormData);
+          await ct.json(ct.request.body.getAll("first"));
+        },
+      );
+      const body = new FormData();
+      body.append("first", "a");
+      body.append("second", "bb");
+      body.append("file", new File(["ab"], "file.txt"));
+      body.append("file", new File(["cd"], "other.txt"));
+      const options = Object.keys(limits).length
+        ? { body }
+        : {
+            headers: { "content-type": "multipart/form-data; boundary=x" },
+            body: '--x\r\nContent-Disposition: form-data; name="field"\r\n\r\nok\r\n--x\r\ninvalid\r\n\r\n',
+          };
+      const response = await fetch(url, { method: "POST", ...options });
+      deepEqual(response.status, 415);
+      await response.text();
+      ok(firstRequest);
+      deepEqual(firstRequest.body, undefined);
+      deepEqual(calls, 0);
+
+      const valid = new FormData();
+      valid.append("first", "b");
+      const success = await fetch(url, { method: "POST", body: valid });
+      deepEqual(success.status, 200);
+      deepEqual(await success.json(), ["b"]);
+      deepEqual(calls, 1);
+      deepEqual(firstRequest.body, undefined);
+    });
+  }
 });
