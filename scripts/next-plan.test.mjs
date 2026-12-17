@@ -1,6 +1,7 @@
 import { deepEqual, equal, rejects, throws } from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isNextPR,
   nextTags,
   planNext,
   rehearsalBase,
@@ -229,7 +230,7 @@ test("direct and stacked PRs rehearse against the current completed next RC", as
     pull_request: { base: { ref, sha }, head: { sha: head } },
   });
   const direct = pr("next", first);
-  const stacked = pr("codex/parent", base);
+  const stacked = pr("feature/example", base);
   const ancestors = new Set([first]);
   const check = (ancestor, commit) => {
     equal(commit, head);
@@ -238,12 +239,21 @@ test("direct and stacked PRs rehearse against the current completed next RC", as
   const rehearse = (event, next) =>
     rehearsalBase(env, event, head, next, check);
   const expected = { onPush: false, previousSha: first };
+  equal(isNextPR({}, undefined), false);
+  equal(isNextPR({ GITHUB_EVENT_NAME: "push" }, stacked), false);
+  equal(isNextPR(env, pr("main", first)), false);
+  equal(isNextPR(env, direct), true);
   deepEqual(rehearse(direct, first), expected);
-  deepEqual(rehearse(stacked, first), expected);
+  for (const branch of ["feature/example", "fix/parent", "development"]) {
+    const event = pr(branch, base);
+    equal(isNextPR(env, event), true);
+    deepEqual(rehearse(event, first), expected);
+  }
   throws(() => rehearse(pr("main", first), first), /Expected a push/u);
   throws(() => rehearse(direct, second), /base moved/u);
   throws(() => rehearsalBase(env, stacked, base, first, check), /checkout/u);
   throws(() => rehearse(stacked, second), /not an ancestor/u);
+  throws(() => rehearse(stacked, base), /not an ancestor/u);
   const plan = (next, number) =>
     planNext({
       ...rehearse(stacked, next),
@@ -255,4 +265,24 @@ test("direct and stacked PRs rehearse against the current completed next RC", as
   equal((await plan(first, 6)).version, "4.0.0-rc.7");
   ancestors.add(second);
   equal((await plan(second, 7)).version, "4.0.0-rc.8");
+});
+
+test("only a push to the current next tip uses the previous push SHA", () => {
+  const env = { GITHUB_EVENT_NAME: "push", GITHUB_REF: ref, GITHUB_SHA: head };
+  const event = { before: first };
+  deepEqual(rehearsalBase(env, event, head, head), {
+    onPush: true,
+    previousSha: first,
+  });
+  throws(() => rehearsalBase(env, event, head, second), /base moved/u);
+  throws(
+    () =>
+      rehearsalBase(
+        { ...env, GITHUB_REF: "refs/heads/main" },
+        event,
+        head,
+        head,
+      ),
+    /Expected a push/u,
+  );
 });
