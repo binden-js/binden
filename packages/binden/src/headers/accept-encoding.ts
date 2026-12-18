@@ -44,6 +44,11 @@ export class AcceptEncoding implements IAcceptEncoding {
   }
 }
 
+/** @internal RFC 9110 §8.4.1 aliases apply to both request and response codings. */
+export function canonicalCoding(name: string): string {
+  return name === "x-gzip" || name === "x-compress" ? name.slice(2) : name;
+}
+
 /** @internal Preserve extension codings for already encoded responses. */
 export function codingWeights(input?: string): Map<string, number | null> {
   const weights = new Map<string, number | null>();
@@ -53,7 +58,7 @@ export function codingWeights(input?: string): Map<string, number | null> {
         part.trim().toLowerCase(),
       );
     if (!match) continue;
-    const name = match[1] === "x-gzip" ? "gzip" : match[1];
+    const name = canonicalCoding(match[1]);
     if (!weights.has(name))
       weights.set(name, match[2] === undefined ? null : Number(match[2]));
   }

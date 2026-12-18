@@ -16,7 +16,9 @@ import Compression from "@binden/compression";
 app.use(Compression);
 ```
 
-Automatic negotiation prefers Brotli when `Accept-Encoding` is absent. An empty header requests an uncompressed response. Equal weights follow client order. The first valid weight for a coding wins, including the `x-gzip` alias for `gzip`. A fixed format also respects client restrictions. If neither a supported format nor identity is acceptable, the response is HTTP 406. Responses vary on `Accept-Encoding`.
+Automatic negotiation prefers Brotli when `Accept-Encoding` is absent. An empty header requests an uncompressed response. Equal weights follow client order. The first valid weight for a coding wins, including the aliases `x-gzip` for `gzip` and `x-compress` for `compress`. A fixed format also respects client restrictions. If neither a supported format nor identity is acceptable, the response is HTTP 406. Responses vary on `Accept-Encoding`.
+
+HEAD selects the same representation as GET without compressing a body. For dynamic compression, the original content length is omitted. When a representation is refused, `await context.send(stream)` passes the 406 error to Binden’s error handler. Direct writes and piped streams receive an empty 406 response. A cancelled source can report `ERR_STREAM_PREMATURE_CLOSE` to the Node.js pipeline callback.
 
 ### Test
 

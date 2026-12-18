@@ -27,12 +27,20 @@ export type IHeaders = Record<string, IHeadersValue>;
 
 /** @internal Shared only with @binden/compression and the error handler. */
 export const registerEncoding = Symbol("registerEncoding");
-export const resetEncoding = Symbol("resetEncoding");
+export const prepareError = Symbol("prepareError");
 
 interface Encoding {
   allows: (coding: string) => boolean;
   format: string | null;
   create: () => Transform;
+}
+
+function dispose(source: Readable): void {
+  if (source.destroyed) return;
+  // A pending file open or a custom _destroy can still report an error.
+  const ignore = (): void => {};
+  source.once("error", ignore).once("close", () => source.off("error", ignore));
+  source.destroy();
 }
 
 function checkChunk(chunk: unknown, encoding: unknown): void {
@@ -80,9 +88,36 @@ export class BindenResponse<
   #encodings: Encoding[] | undefined;
   #input?: Transform;
   #empty = false;
+  #refused = false;
 
   public [registerEncoding](encoding: Encoding): void {
-    if (!this.headersSent) (this.#encodings ??= []).unshift(encoding);
+    if (this.headersSent) return;
+    if (!this.#encodings) {
+      this.#encodings = [];
+      this.on("pipe", this.#onPipe);
+    }
+    this.#encodings.unshift(encoding);
+  }
+
+  #onPipe(source: Readable): void {
+    // A source may never write. Reject before waiting for its first chunk.
+    if (this.headersSent || this.#acceptable(this.statusCode)) return;
+    source.unpipe(this);
+    this.#refuse();
+    dispose(source);
+  }
+
+  public override destroy(error?: Error): this {
+    // Cancelling a pipeline also destroys its destination. A queued 406
+    // still needs the socket until earlier HTTP responses have flushed.
+    if (
+      this.#refused &&
+      error &&
+      !this.writableFinished &&
+      !this.req.socket.destroyed
+    )
+      return this;
+    return super.destroy(error);
   }
 
   #vary(): void {
@@ -99,33 +134,58 @@ export class BindenResponse<
     }
   }
 
-  public [resetEncoding](): boolean {
-    if (!this.headersSent && this.#encodings) {
+  public [prepareError](): boolean {
+    if (this.#input) return true;
+    if (this.headersSent) return false;
+    if (this.#encodings) {
       this.#vary();
+      this.off("pipe", this.#onPipe);
       this.#encodings = undefined;
     }
-    return !!this.#input;
+    this.statusMessage = "";
+    this.addTrailers({});
+    for (const header of [
+      "Content-Length",
+      "Content-Encoding",
+      "Content-Range",
+      "Transfer-Encoding",
+      "Trailer",
+      "Content-Type",
+      "ETag",
+      "Last-Modified",
+      "Accept-Ranges",
+      "Content-Disposition",
+      "Content-Location",
+      "Digest",
+      "Content-Digest",
+      "Repr-Digest",
+    ]) {
+      if (this.hasHeader(header)) this.removeHeader(header);
+    }
+    return false;
   }
 
-  #select(status: number): Encoding[] {
+  #acceptable(status: number): boolean {
+    if (status < 200 || status === 204 || status === 304) return true;
     const layers = this.#encodings!;
     const { allows } = layers[0];
     const existing = this.getHeader("Content-Encoding");
     if (existing !== undefined) {
-      const codings = String(existing)
+      return String(existing)
         .toLowerCase()
         .split(",")
-        .map((item) => item.trim());
-      if (!codings.every(allows)) throw new BindenError(406);
-      return [];
+        .every((item) => allows(item.trim()));
     }
-    if (status === 206) {
-      if (!allows("identity")) throw new BindenError(406);
-      return [];
-    }
-    if (layers.some(({ format }) => format === null))
-      throw new BindenError(406);
-    return layers.filter(({ format }) => format !== "identity");
+    if (status === 206) return allows("identity");
+    return !layers.some(({ format }) => format === null);
+  }
+
+  #refuse(): this {
+    // Direct writes may happen outside the middleware promise.
+    this[prepareError]();
+    this.#refused = true;
+    this.statusCode = 406;
+    return super.end();
   }
 
   #start(layers: Encoding[]): void {
@@ -173,15 +233,20 @@ export class BindenResponse<
         for (const [key, value] of Object.entries(supplied))
           this.setHeader(key, value!);
       }
+      if (!this.#acceptable(status)) return this.#refuse();
+      this.off("pipe", this.#onPipe);
       this.#vary();
-      if (
-        !this.#empty &&
-        this.req.method !== "HEAD" &&
+      if (this.#empty) {
+        if (this.hasHeader("Content-Encoding") && status !== 304)
+          this.removeHeader("Content-Encoding");
+      } else if (
         status >= 200 &&
         status !== 204 &&
-        status !== 304
+        status !== 206 &&
+        status !== 304 &&
+        !this.hasHeader("Content-Encoding")
       ) {
-        layers = this.#select(status);
+        layers = this.#encodings.filter(({ format }) => format !== "identity");
         if (layers.length) {
           this.removeHeader("Content-Length");
           this.setHeader(
@@ -196,8 +261,13 @@ export class BindenResponse<
         this.appendHeader("Set-Cookie", cookie.toString());
     }
     super.writeHead(status, message, this.#encodings ? undefined : supplied);
-    if (layers?.length) this.#start(layers);
+    if (layers?.length && this.req.method !== "HEAD") this.#start(layers);
     return this;
+  }
+
+  public override flushHeaders(): void {
+    if (this.#encodings && !this.headersSent) this.writeHead(this.statusCode);
+    if (!this.#refused) super.flushHeaders();
   }
 
   public override write(
@@ -208,6 +278,11 @@ export class BindenResponse<
     if (this.#encodings && !this.headersSent) {
       checkChunk(chunk, encoding);
       this.flushHeaders();
+    }
+    if (this.#refused) {
+      const done = typeof encoding === "function" ? encoding : callback;
+      if (done) process.nextTick(done);
+      return false;
     }
     const args: [unknown, BufferEncoding, typeof callback] = [
       chunk,
@@ -229,16 +304,28 @@ export class BindenResponse<
         data == null ||
         data === "" ||
         (data instanceof Uint8Array && !data.length);
-      if (!this.#empty) this.writeHead(this.statusCode);
+      // HEAD may describe a nonempty representation without passing a chunk.
+      if (
+        this.req.method === "HEAD" &&
+        Number(this.getHeader("Content-Length")) > 0
+      )
+        this.#empty = false;
+      this.writeHead(this.statusCode);
     }
-    if (!this.#input)
+    if (
+      !this.#input &&
+      !this.#refused &&
+      (!this.#encodings || this.req.method !== "HEAD")
+    ) {
       return super.end(chunk, encoding as BufferEncoding, callback);
+    }
     const done =
       typeof chunk === "function"
         ? (chunk as () => void)
         : typeof encoding === "function"
           ? encoding
           : callback;
+    if (!this.#input) return super.end(done);
     if (done) this.once("finish", done);
     if (data == null) this.#input.end();
     else if (typeof encoding === "string") this.#input.end(data, encoding);
@@ -259,18 +346,30 @@ export class BindenResponse<
       return Promise.resolve();
     }
 
+    if (
+      this.#encodings &&
+      !this.headersSent &&
+      !this.#acceptable(this.statusCode)
+    ) {
+      if (data instanceof Readable) dispose(data);
+      return Promise.reject(new BindenError(406));
+    }
+
     if (typeof data === "undefined" || data === "") {
       return new Promise<void>((resolve) => {
         this.end(resolve);
       });
     } else if (data instanceof Readable) {
-      if (this.#encodings && !this.headersSent) {
-        try {
-          this.#select(this.statusCode);
-        } catch (error) {
-          data.destroy();
-          return Promise.reject(error);
-        }
+      if (this.#encodings && this.req.method === "HEAD") {
+        dispose(data);
+        return new Promise<void>((resolve) => {
+          if (
+            !this.headersSent &&
+            Number(this.getHeader("Content-Length")) !== 0
+          )
+            this.writeHead(this.statusCode);
+          this.end(resolve);
+        });
       }
       return new Promise<void>((resolve, reject) => {
         data.once("error", reject).once("end", resolve).pipe(this);
