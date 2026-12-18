@@ -28,3 +28,14 @@ updates:
       - ci
     commit-message:
       prefix: ci
+
+  - package-ecosystem: npm
+    directory: /benchmarks
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    groups:
+      benchmark-tools:
+        patterns: ["*"]
+    commit-message:
+      prefix: dependencies
