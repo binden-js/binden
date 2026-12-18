@@ -94,11 +94,18 @@ export class Multipart extends Middleware {
         parts.push([name, value]);
       })
       .on("file", (name, stream, { mimeType: type, filename }) => {
+        files.add(stream);
+        stream.once("error", fail);
+        // Busboy emits partsLimit only at the end of the extra part.
+        if (
+          this.#throw_limits &&
+          parts.length + 1 === this.#config.limits?.parts
+        )
+          return limit("parts");
+
         const chunks: Buffer[] = [];
         parts.push([name, { chunks, filename, type }]);
-        files.add(stream);
         stream
-          .once("error", fail)
           .once("end", () => files.delete(stream))
           .on("data", (chunk: Buffer) => chunks.push(chunk))
           .once("limit", () => limit("fileSize"));

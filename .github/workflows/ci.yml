@@ -45,6 +45,7 @@ jobs:
       - run: npm test
 
   windows:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -56,6 +57,7 @@ jobs:
       - run: npm test
 
   macos:
+    if: github.event_name == 'push'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -114,7 +116,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BINDEN_NEXT_BASE: ${{ vars.BINDEN_NEXT_BASE }}
-          PLAN_NEXT: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' || startsWith(github.base_ref, 'codex/') }}
+          PLAN_NEXT: ${{ github.ref == 'refs/heads/next' || github.base_ref == 'next' }}
         run: |
           test "$(npm --version)" = 11.21.3
           mkdir release-artifacts
