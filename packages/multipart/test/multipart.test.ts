@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { Agent, request, type Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
+import { BodyParser } from "@binden/body";
 import { Binden, ContentType, Context } from "binden";
 import multipart, { Multipart } from "../index.js";
 
@@ -253,6 +254,37 @@ describe("Multipart", () => {
         });
       }
     }
+  }
+
+  for (const boundary of ["x", "y"]) {
+    it(`uses the boundary set after BodyParser (body=${boundary})`, async () => {
+      app.use(new BodyParser(), ({ request }: Context) => {
+        request.headers["content-type"] = "multipart/form-data; boundary=y";
+      });
+      const result = observeParser();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": multipartType },
+        body: both.replaceAll("--x", "--" + boundary),
+        signal: AbortSignal.timeout(2000),
+      });
+      await response.text();
+      const { body } = result();
+      if (boundary === "x") {
+        deepEqual(response.status, 415);
+        deepEqual(body, undefined);
+      } else {
+        deepEqual(response.status, 200);
+        ok(body instanceof FormData);
+        deepEqual(
+          [...body],
+          [
+            ["a", "1"],
+            ["b", "2"],
+          ],
+        );
+      }
+    });
   }
 
   it("resumes an explicitly paused, unread request", async () => {
