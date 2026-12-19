@@ -68,6 +68,8 @@ export class Multipart extends Middleware {
       !boundary ||
       (encoding !== undefined && encoding.trim().toLowerCase() !== "identity")
     ) {
+      // A prior read(0) can leave an unread upload paused on a keep-alive socket.
+      request.resume();
       throw new BindenError(415);
     }
     const length = headers["content-length"];
@@ -76,6 +78,7 @@ export class Multipart extends Middleware {
       expectedLength !== undefined &&
       expectedLength > this.#limits.bodySize
     ) {
+      request.resume();
       throw new BindenError(413);
     }
 

@@ -149,15 +149,61 @@ describe("Multipart", () => {
     );
   }
 
+  const upload =
+    first +
+    '--x\r\nContent-Disposition: form-data; name="k"\r\n\r\n' +
+    "x".repeat(256 * 1024) +
+    "\r\n--x--\r\n";
+
+  async function checkKeepAlive(
+    result: ReturnType<typeof observeParser>,
+    chunked: boolean,
+    status: number,
+    { conflict = false, type = multipartType, gzip = false } = {},
+  ) {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const payload = gzip ? gzipSync(upload, { level: 0 }) : upload;
+    try {
+      for (const method of ["POST", "GET"]) {
+        const post = method === "POST";
+        const client = request(url, {
+          method,
+          agent,
+          headers: post
+            ? {
+                "Content-Type": type,
+                ...(gzip && { "Content-Encoding": "gzip" }),
+                ...(chunked
+                  ? { "Transfer-Encoding": "chunked" }
+                  : { "Content-Length": Buffer.byteLength(payload) }),
+              }
+            : {},
+          signal: AbortSignal.timeout(3000),
+        });
+        const done = once(client, "response");
+        client.end(post ? payload : undefined);
+        const [response] = await done;
+        response.resume();
+        await once(response, "end");
+        deepEqual(response.statusCode, post ? status : 200);
+        if (post) {
+          deepEqual(
+            response.headers.connection,
+            conflict ? "close" : "keep-alive",
+          );
+          const { body } = result();
+          if (status === 200) ok(body instanceof FormData);
+          else deepEqual(body, undefined);
+        } else deepEqual(client.reusedSocket, !conflict);
+      }
+    } finally {
+      agent.destroy();
+    }
+  }
+
   for (const mode of ["readable", "byte", "pause", "unread"]) {
     for (const chunked of [false, true]) {
       it(`handles keep-alive after ${mode} (chunked=${chunked})`, async () => {
-        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-        const payload =
-          first +
-          '--x\r\nContent-Disposition: form-data; name="k"\r\n\r\n' +
-          "x".repeat(256 * 1024) +
-          "\r\n--x--\r\n";
         const conflict = mode !== "unread";
         app.use(async ({ request }: Context) => {
           if (request.method !== "POST") return;
@@ -174,43 +220,38 @@ describe("Multipart", () => {
             });
           }
         });
-        const result = observeParser();
-        try {
-          for (const method of ["POST", "GET"]) {
-            const post = method === "POST";
-            const client = request(url, {
-              method,
-              agent,
-              headers: post
-                ? {
-                    "Content-Type": multipartType,
-                    ...(chunked
-                      ? { "Transfer-Encoding": "chunked" }
-                      : { "Content-Length": Buffer.byteLength(payload) }),
-                  }
-                : {},
-              signal: AbortSignal.timeout(3000),
-            });
-            const done = once(client, "response");
-            client.end(post ? payload : undefined);
-            const [response] = await done;
-            response.resume();
-            await once(response, "end");
-            deepEqual(response.statusCode, post && conflict ? 415 : 200);
-            if (post) {
-              deepEqual(
-                response.headers.connection,
-                conflict ? "close" : "keep-alive",
-              );
-              const { body } = result();
-              if (conflict) deepEqual(body, undefined);
-              else ok(body instanceof FormData);
-            } else deepEqual(client.reusedSocket, !conflict);
-          }
-        } finally {
-          agent.destroy();
-        }
+        await checkKeepAlive(observeParser(), chunked, conflict ? 415 : 200, {
+          conflict,
+        });
       });
+    }
+  }
+
+  for (const mode of ["unread", "paused", "read(0)", "once readable"]) {
+    for (const chunked of [false, true]) {
+      for (const reason of ["bodySize", "missing boundary", "gzip"]) {
+        it(`reuses the socket after ${reason} with ${mode} (chunked=${chunked})`, async () => {
+          app.use(async ({ request }: Context) => {
+            if (request.method !== "POST") return;
+            if (mode === "paused") request.pause();
+            if (mode === "read(0)") request.read(0);
+            if (mode === "once readable") await once(request, "readable");
+          });
+          const oversized = reason === "bodySize";
+          const result = observeParser(
+            oversized
+              ? multipart({ limits: { bodySize: 64 * 1024 } })
+              : multipart(),
+          );
+          await checkKeepAlive(result, chunked, oversized ? 413 : 415, {
+            type:
+              reason === "missing boundary"
+                ? "multipart/form-data"
+                : multipartType,
+            gzip: reason === "gzip",
+          });
+        });
+      }
     }
   }
 
