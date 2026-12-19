@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { Agent, request } from "node:http";
 import { createRequire } from "node:module";
+import { Socket } from "node:net";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
@@ -103,7 +104,7 @@ async function harness(entry, mode) {
     };
   }
   const { Multipart } = await import(entry);
-  const { Binden, ContentType } = await import(
+  const { Binden, BindenRequest, ContentType } = await import(
     pathToFileURL(createRequire(entry).resolve("binden"))
   );
   const middleware = new Multipart();
@@ -120,6 +121,28 @@ async function harness(entry, mode) {
         );
         await middleware.run({ request, log });
         return request.body;
+      },
+    };
+  }
+
+  if (mode === "request" || mode === "cached") {
+    // Exercise the actual Content-Type getter without network I/O.
+    const socket = new Socket();
+    return {
+      async run({ chunks }) {
+        const request = new BindenRequest(socket);
+        request.method = "POST";
+        request.headers = headers;
+        for (const chunk of chunks) request.push(chunk);
+        request.complete = true;
+        request.push(null);
+        // Model a preceding middleware that already inspected Content-Type.
+        if (mode === "cached") void request.content_type;
+        await middleware.run({ request, log });
+        return request.body;
+      },
+      close() {
+        socket.destroy();
       },
     };
   }
@@ -337,7 +360,7 @@ if (process.argv[1] === script) {
     ? positionals.map((path) => resolve(path))
     : [current];
   assert.ok(
-    ["middleware", "parser", "http"].includes(mode),
+    ["middleware", "request", "cached", "parser", "http"].includes(mode),
     "Invalid benchmark mode",
   );
   assert.ok(

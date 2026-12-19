@@ -134,6 +134,8 @@ a stream of 64 KiB chunks. It validates every fixture before timing it.
 node --expose-gc scripts/benchmark-multipart.mjs --case ten --rounds 30 \
   ../baseline/packages/multipart/dist/index.js \
   packages/multipart/dist/index.js > comparison.json
+node --expose-gc scripts/benchmark-multipart.mjs --mode request --case ten
+node --expose-gc scripts/benchmark-multipart.mjs --mode cached --case unique
 node --expose-gc scripts/benchmark-multipart.mjs --mode parser --case unique
 node --expose-gc scripts/benchmark-multipart.mjs --mode http --case mixed
 ```
@@ -143,8 +145,13 @@ Other cases are `empty`, `one`, `unique` (ten different names), `thousand`,
 `mixed` (two fields and a 4 KiB file), `small` (64 KiB file) and `large`
 (8 MiB file). The default `all` runs text cases before uploads.
 
-- `--mode middleware` includes request stream creation, Content-Type parsing
-  and conversion to FormData.
+- `--mode middleware` creates a Readable, parses Content-Type up front and
+  runs the middleware to produce FormData.
+- `--mode request` uses a fresh BindenRequest with buffered input and lets
+  Multipart read Content-Type first. It uses no network I/O.
+- `--mode cached` also uses a fresh BindenRequest. It reads Content-Type
+  once before running Multipart, so the timed operation includes both
+  filling the cache and reading it again with unchanged headers.
 - `--mode parser` feeds buffers directly to MultipartParser. This requires
   a checkout with the internal parser.
 - `--mode http` uses a local Binden server and one keep-alive connection.
