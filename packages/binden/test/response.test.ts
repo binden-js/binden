@@ -7,7 +7,7 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, PassThrough, Transform } from "node:stream";
-import { registerEncoding, resetEncoding } from "../src/response.js";
+import { registerEncoding, prepareError } from "../src/response.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import fastJSON from "fast-json-stringify";
@@ -143,7 +143,7 @@ describe("BindenResponse", () => {
         create: () => new PassThrough(),
       });
       rejects(res.send(Readable.from(["item"])), { status: 406 }).then(() => {
-        res[resetEncoding]();
+        res[prepareError]();
         res.status(406).end();
         done.resolve();
       }, done.reject);

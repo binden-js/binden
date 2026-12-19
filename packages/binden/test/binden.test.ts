@@ -1,5 +1,10 @@
 /* eslint-disable init-declarations, class-methods-use-this, @typescript-eslint/no-throw-literal */
-import { deepStrictEqual, throws } from "node:assert";
+import {
+  deepStrictEqual,
+  notStrictEqual,
+  strictEqual,
+  throws,
+} from "node:assert";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -212,6 +217,28 @@ describe("Binden", () => {
     app.use("/", new Router().get(m));
     const response = await fetch(url, { method: "HEAD" });
     deepStrictEqual(response.status, 200);
+  });
+
+  it("shares URL rewrites across contexts for one request", async () => {
+    const urls: URL[] = [];
+    app.use("/old", (context) => {
+      urls.push(context.request.URL);
+      context.url.pathname = "/new";
+      return new Context(context);
+    });
+    app.use("/new", (context) => {
+      urls.push(context.url);
+      return context.text(context.url.pathname);
+    });
+
+    for (let i = 0; i < 2; i++) {
+      const response = await fetch(url + "/old");
+      deepStrictEqual(response.status, 200);
+      deepStrictEqual(await response.text(), "/new");
+    }
+    strictEqual(urls[0], urls[1]);
+    strictEqual(urls[2], urls[3]);
+    notStrictEqual(urls[0], urls[2]);
   });
 
   it("function middlewares", async () => {

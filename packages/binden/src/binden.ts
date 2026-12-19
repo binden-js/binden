@@ -7,7 +7,7 @@ import { BindenError } from "./error.js";
 import { dummyLogger, type Logger } from "./logger.js";
 import { Middleware, type IMiddleware } from "./middleware.js";
 import { BindenRequest } from "./request.js";
-import { BindenResponse, ct_text, ct_json, resetEncoding } from "./response.js";
+import { BindenResponse, ct_text, ct_json, prepareError } from "./response.js";
 import { Router } from "./router.js";
 
 type IUseOptions = IStackItem | RegExp | string | null | undefined;
@@ -237,28 +237,7 @@ export class Binden {
   #errorHandler(context: Context, error: unknown): void {
     const { response, log } = context;
     if (response.writableEnded || response.destroyed) return;
-    if (response[resetEncoding]()) return;
-    if (!response.headersSent) {
-      response.statusMessage = "";
-      for (const header of [
-        "Content-Length",
-        "Content-Encoding",
-        "Content-Range",
-        "Transfer-Encoding",
-        "Trailer",
-        "Content-Type",
-        "ETag",
-        "Last-Modified",
-        "Accept-Ranges",
-        "Content-Disposition",
-        "Content-Location",
-        "Digest",
-        "Content-Digest",
-        "Repr-Digest",
-      ]) {
-        if (response.hasHeader(header)) response.removeHeader(header);
-      }
-    }
+    if (response[prepareError]()) return;
     const base = { context, error };
     if (this.#error_handler) {
       log.trace("Passing error to the provided `error_handler`", base);

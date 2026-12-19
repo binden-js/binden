@@ -5,6 +5,7 @@ import {
   type OutgoingHttpHeader,
   type OutgoingHttpHeaders,
   ServerResponse,
+  validateHeaderValue,
   STATUS_CODES,
 } from "node:http";
 import {
@@ -33,7 +34,7 @@ export type IHeaders = Record<string, IHeadersValue>;
 
 /** @internal Shared only with @binden/compression and the error handler. */
 export const registerEncoding = Symbol("registerEncoding");
-export const resetEncoding = Symbol("resetEncoding");
+export const prepareError = Symbol("prepareError");
 
 interface Encoding {
   allows: (coding: string) => boolean;
@@ -41,12 +42,8 @@ interface Encoding {
   create: () => Transform;
 }
 
-function dispose(source: Readable): void {
-  if (source.destroyed) return;
-  // A custom _destroy or an in-flight file open can still report an error.
-  const ignore = (): void => {};
-  source.once("error", ignore).once("close", () => source.off("error", ignore));
-  source.destroy();
+function strongTag(value: unknown): value is string {
+  return typeof value === "string" && /^"[!#-~\x80-\xff]*"$/u.test(value);
 }
 
 function checkChunk(chunk: unknown, encoding: unknown): void {
@@ -65,6 +62,16 @@ function checkChunk(chunk: unknown, encoding: unknown): void {
 export class BindenResponse<
   Request extends IncomingMessage = IncomingMessage,
 > extends ServerResponse<Request> {
+  // On older Node releases this alias points directly to the native method.
+  static {
+    if ("writeHeader" in ServerResponse.prototype)
+      Object.defineProperty(this.prototype, "writeHeader", {
+        value: this.prototype.writeHead,
+        configurable: true,
+        writable: true,
+      });
+  }
+
   #cookies?: Set<Cookie>;
 
   public get cookies(): Set<Cookie> {
@@ -94,9 +101,51 @@ export class BindenResponse<
   #encodings: Encoding[] | undefined;
   #input?: Transform;
   #empty = false;
+  #refused = false;
 
   public [registerEncoding](encoding: Encoding): void {
-    if (!this.headersSent) (this.#encodings ??= []).unshift(encoding);
+    if (this.headersSent) return;
+    if (!this.#encodings) {
+      this.#encodings = [];
+      this.on("pipe", this.#onPipe);
+    }
+    this.#encodings.unshift(encoding);
+  }
+
+  #dispose(source: Readable): void {
+    if (source.destroyed) return;
+    // Destroying our IncomingMessage would also close the response socket.
+    if (source === this.req) {
+      source.resume();
+      return;
+    }
+    // A pending file open or a custom _destroy can still report an error.
+    const ignore = (): void => {};
+    source
+      .once("error", ignore)
+      .once("close", () => source.off("error", ignore));
+    source.destroy();
+  }
+
+  #onPipe(source: Readable): void {
+    // A source may never write. Reject before waiting for its first chunk.
+    if (this.headersSent || this.#select(this.statusCode) !== "reject") return;
+    source.unpipe(this);
+    this.#refuse();
+    this.#dispose(source);
+  }
+
+  public override destroy(error?: Error): this {
+    // Cancelling a pipeline also destroys its destination. A queued 406
+    // still needs the socket until earlier HTTP responses have flushed.
+    if (
+      this.#refused &&
+      error &&
+      !this.writableFinished &&
+      !this.req.socket.destroyed
+    )
+      return this;
+    return super.destroy(error);
   }
 
   #vary(): void {
@@ -113,37 +162,86 @@ export class BindenResponse<
     }
   }
 
-  public [resetEncoding](): boolean {
-    if (!this.headersSent && this.#encodings) {
+  public [prepareError](): boolean {
+    if (this.#input) {
+      // Let a completed end() flush. A partial compressed body cannot be
+      // followed by a plain error response.
+      if (!this.#input.writableEnded) this.destroy();
+      return true;
+    }
+    if (this.headersSent) return false;
+    if (this.#encodings) {
       this.#vary();
+      this.off("pipe", this.#onPipe);
       this.#encodings = undefined;
     }
-    if (!this.#input) return false;
-    // An explicit end() has handed the last bytes to the encoder. Let it
-    // flush even if dispatch subsequently reaches the end of the stack.
-    if (!this.#input.writableEnded) this.destroy();
-    return true;
+    this.statusMessage = "";
+    this.addTrailers({});
+    for (const header of [
+      "Content-Length",
+      "Content-Encoding",
+      "Content-Range",
+      "Transfer-Encoding",
+      "Trailer",
+      "Content-Type",
+      "ETag",
+      "Last-Modified",
+      "Accept-Ranges",
+      "Content-Disposition",
+      "Content-Location",
+      "Digest",
+      "Content-Digest",
+      "Repr-Digest",
+    ]) {
+      if (this.hasHeader(header)) this.removeHeader(header);
+    }
+    return false;
   }
 
-  #select(status: number): Encoding[] {
-    const layers = this.#encodings!;
+  #select(status: number) {
+    if (status < 200 || status === 204 || status === 205 || status === 304)
+      return "empty";
+    const layers = this.#encodings;
+    if (!layers) return "identity";
     const { allows } = layers[0];
     const existing = this.getHeader("Content-Encoding");
     if (existing !== undefined) {
-      const codings = String(existing)
+      return String(existing)
         .toLowerCase()
         .split(",")
-        .map((item) => item.trim());
-      if (!codings.every(allows)) throw new BindenError(406);
-      return [];
+        .every((item) => allows(item.trim()))
+        ? "encoded"
+        : "reject";
     }
-    if (status === 206) {
-      if (!allows("identity")) throw new BindenError(406);
-      return [];
-    }
-    if (layers.some(({ format }) => format === null))
-      throw new BindenError(406);
-    return layers.filter(({ format }) => format !== "identity");
+    if (status === 206) return allows("identity") ? "identity" : "reject";
+    if (layers.some(({ format }) => format === null)) return "reject";
+    return layers.some(({ format }) => format !== "identity")
+      ? "compress"
+      : "identity";
+  }
+
+  #compressedHeaders(): Encoding[] {
+    const layers = this.#encodings!.filter(
+      ({ format }) => format !== "identity",
+    );
+    this.removeHeader("Content-Length");
+    this.setHeader(
+      "Content-Encoding",
+      layers.map(({ format }) => format!),
+    );
+    const tag = this.getHeader("ETag");
+    if (strongTag(tag)) this.setHeader("ETag", "W/" + tag);
+    for (const name of ["Content-Digest", "Repr-Digest", "Digest"])
+      if (this.hasHeader(name)) this.removeHeader(name);
+    return layers;
+  }
+
+  #refuse(): this {
+    // Direct writes may happen outside the middleware promise.
+    this[prepareError]();
+    this.#refused = true;
+    this.statusCode = 406;
+    return super.end();
   }
 
   #start(layers: Encoding[]): void {
@@ -181,8 +279,27 @@ export class BindenResponse<
     const message = typeof reason === "string" ? reason : undefined;
     const supplied =
       headers ?? (typeof reason === "string" ? undefined : reason);
+    if (
+      this.headersSent ||
+      (!this.#encodings && !this.#cookies?.size && status !== 205)
+    )
+      return super.writeHead(status, message, supplied);
+
+    // Node can change the status and some headers before rejecting a later
+    // header or reason phrase. Keep a retry independent of the failed attempt.
+    if (status < 100 || status > 999 || !Number.isInteger(status))
+      throw new RangeError("Invalid HTTP status code: " + status);
+    if (message !== undefined) validateHeaderValue("statusMessage", message);
+    const { statusCode, statusMessage, sendDate } = this;
+    const original =
+      supplied ||
+      this.#cookies?.size ||
+      this.hasHeader("Trailer") ||
+      statusMessage
+        ? this.getHeaders()
+        : undefined;
     let layers: Encoding[] | undefined;
-    if (this.#encodings && !this.headersSent) {
+    try {
       if (Array.isArray(supplied)) {
         if (supplied.length % 2) throw new TypeError("Expected header pairs");
         for (let i = 0; i < supplied.length; i += 2)
@@ -193,35 +310,49 @@ export class BindenResponse<
         for (const [key, value] of Object.entries(supplied))
           this.setHeader(key, value!);
       }
-      this.#vary();
-      if (
-        this.req.method !== "HEAD" &&
-        status >= 200 &&
-        status !== 204 &&
-        status !== 304
-      ) {
-        layers = this.#select(status);
+      if (this.#encodings) {
+        const choice = this.#select(status);
+        if (choice === "reject") return this.#refuse();
+        this.#vary();
         if (this.#empty) {
-          layers = [];
-          if (this.hasHeader("Content-Encoding"))
+          if (this.hasHeader("Content-Encoding") && status !== 304)
             this.removeHeader("Content-Encoding");
-        }
-        if (layers.length) {
-          this.removeHeader("Content-Length");
-          this.setHeader(
-            "Content-Encoding",
-            layers.map(({ format }) => format!),
-          );
-        }
+        } else if (choice === "compress") layers = this.#compressedHeaders();
       }
+      if (status === 205) {
+        this.removeHeader("Content-Encoding");
+        this.removeHeader("Transfer-Encoding");
+        this.removeHeader("Trailer");
+        this.setHeader("Content-Length", 0);
+      }
+      if (this.#cookies?.size) {
+        const cookies = this.getHeader("Set-Cookie");
+        const values =
+          cookies === undefined ? [] : [cookies].flat().map(String);
+        for (const cookie of this.#cookies) values.push(cookie.toString());
+        this.setHeader("Set-Cookie", values);
+      }
+      super.writeHead(status, message);
+    } catch (error) {
+      if (original && !this.headersSent) {
+        this.statusCode = statusCode;
+        this.statusMessage = statusMessage;
+        for (const name of this.getHeaderNames())
+          if (!(name in original)) this.removeHeader(name);
+        for (const [name, value] of Object.entries(original))
+          this.setHeader(name, value!);
+        this.sendDate = sendDate;
+      }
+      throw error;
     }
-    if (this.#cookies?.size && !this.headersSent) {
-      for (const cookie of this.#cookies)
-        this.appendHeader("Set-Cookie", cookie.toString());
-    }
-    super.writeHead(status, message, this.#encodings ? undefined : supplied);
-    if (layers?.length) this.#start(layers);
+    if (this.#encodings) this.off("pipe", this.#onPipe);
+    if (layers && this.req.method !== "HEAD") this.#start(layers);
     return this;
+  }
+
+  public override flushHeaders(): void {
+    if (this.#encodings && !this.headersSent) this.writeHead(this.statusCode);
+    if (!this.#refused) super.flushHeaders();
   }
 
   public override write(
@@ -232,6 +363,12 @@ export class BindenResponse<
     if (this.#encodings && !this.headersSent) {
       checkChunk(chunk, encoding);
       this.flushHeaders();
+    }
+    if (this.statusCode === 205 && !this.headersSent) this.writeHead(205);
+    if (this.#refused || this.statusCode === 205) {
+      const done = typeof encoding === "function" ? encoding : callback;
+      if (done) process.nextTick(done);
+      return !this.#refused;
     }
     if (!this.#input)
       return super.write(chunk, encoding as BufferEncoding, callback);
@@ -244,7 +381,7 @@ export class BindenResponse<
   public override end(chunk: unknown, callback?: () => void): this;
   public override end(
     chunk: unknown,
-    encoding: BufferEncoding,
+    encoding?: BufferEncoding,
     callback?: () => void,
   ): this;
   public override end(
@@ -259,16 +396,33 @@ export class BindenResponse<
         data == null ||
         data === "" ||
         (data instanceof Uint8Array && !data.length);
-      this.writeHead(this.statusCode);
+      // HEAD may describe a nonempty representation without passing a chunk.
+      if (
+        this.req.method === "HEAD" &&
+        Number(this.getHeader("Content-Length")) !== 0
+      )
+        this.#empty = false;
+      try {
+        this.writeHead(this.statusCode);
+      } finally {
+        this.#empty = false;
+      }
     }
-    if (!this.#input)
+    if (
+      !this.#input &&
+      !this.#refused &&
+      this.statusCode !== 205 &&
+      (!this.#encodings || this.req.method !== "HEAD")
+    ) {
       return super.end(chunk, encoding as BufferEncoding, callback);
+    }
     const done =
       typeof chunk === "function"
         ? (chunk as () => void)
         : typeof encoding === "function"
           ? encoding
           : callback;
+    if (!this.#input) return super.end(done);
     if (done) this.once("finish", done);
     if (data == null) this.#input.end();
     else if (typeof encoding === "string") this.#input.end(data, encoding);
@@ -287,20 +441,31 @@ export class BindenResponse<
   ): Promise<void> {
     const source = data instanceof Readable ? data : undefined;
     if (this.writableFinished || this.destroyed) {
-      if (source) dispose(source);
+      if (source) this.#dispose(source);
       return this.writableFinished
         ? Promise.resolve()
         : Promise.reject(new Error("Response closed"));
     }
+    if (
+      this.#encodings &&
+      !this.headersSent &&
+      this.#select(this.statusCode) === "reject"
+    ) {
+      if (source) this.#dispose(source);
+      return Promise.reject(new BindenError(406));
+    }
     return new Promise<void>((resolve, reject) => {
       let stop: (() => void) | undefined;
       const finish = (): void => {
+        // An explicit writeHead/flushHeaders can refuse a pending send
+        // before the source has produced its first byte.
+        if (this.#refused) return fail(new BindenError(406));
         cleanup();
         resolve();
       };
       const fail = (error: Error): void => {
         cleanup();
-        if (source) dispose(source);
+        if (source) this.#dispose(source);
         reject(error);
       };
       const close = (): void =>
@@ -312,18 +477,24 @@ export class BindenResponse<
         stop?.();
       };
       const start = (): void => {
+        if (!source || this.#refused) return;
         try {
           // Wait for data before committing, so an open/read failure can still
           // become an HTTP error. Pipe straight to the stream that owns drain.
           if (this.#encodings && !this.headersSent) {
-            if (source!.readableLength) this.flushHeaders();
-            else {
-              source!.resume();
+            // Headers may have changed while the source was opening.
+            if (this.#select(this.statusCode) === "reject") {
+              fail(new BindenError(406));
+              return;
+            }
+            if (!source.readableLength) {
+              source.resume();
               this.end();
               return;
             }
+            this.flushHeaders();
           }
-          source!.pipe(this.#input ?? this);
+          source.pipe(this.#input ?? this);
         } catch (error) {
           fail(error as Error);
         }
@@ -331,17 +502,20 @@ export class BindenResponse<
 
       this.once("finish", finish).once("error", fail).once("close", close);
       if (this.writableEnded || this.#input?.writableEnded) {
-        if (source) dispose(source);
+        if (source) this.#dispose(source);
         return;
       }
       if (source) {
         if (
           this.req.method === "HEAD" ||
-          this.statusCode === 204 ||
-          this.statusCode === 304
+          this.#select(this.statusCode) === "empty"
         ) {
-          dispose(source);
-          this.end();
+          this.#dispose(source);
+          try {
+            this.end();
+          } catch (error) {
+            fail(error as Error);
+          }
           return;
         }
         stop = finished(source, { writable: false }, (error) => {
@@ -423,6 +597,9 @@ export class BindenResponse<
 
     this.set({ "Last-Modified": lm.toUTCString(), "Accept-Ranges": "bytes" });
 
+    const choice = this.#select(this.statusCode);
+    if (choice === "reject") throw new BindenError(406);
+
     const ims =
       this.req instanceof BindenRequest
         ? this.req.if_modified_since
@@ -430,26 +607,34 @@ export class BindenResponse<
 
     const { method = "GET" } = this.req;
 
-    if ((method === "GET" || method === "HEAD") && ims && ims.date >= lm) {
+    if (
+      this.statusCode === 200 &&
+      (method === "GET" || method === "HEAD") &&
+      ims &&
+      ims.date >= lm
+    ) {
+      if (choice === "compress") this.#compressedHeaders();
       return this.status(304).send();
     }
 
     if (method === "HEAD") return this.setHeader("Content-Length", size).send();
 
-    const range =
-      this.req instanceof BindenRequest
-        ? this.req.range.shift()
-        : Range.fromString(this.req.headers.range).shift();
+    // mtime alone cannot rule out multiple changes in a single second.
+    // Only an exact strong tag can satisfy If-Range.
+    const condition = this.req.headers["if-range"];
+    const canSlice =
+      method === "GET" &&
+      this.statusCode === 200 &&
+      (condition === undefined ||
+        (strongTag(condition) && condition === this.getHeader("ETag"))) &&
+      this.#select(206) !== "reject";
+    const range = canSlice
+      ? this.req instanceof BindenRequest
+        ? this.req.range[0]
+        : Range.fromString(this.req.headers.range)[0]
+      : undefined;
 
-    const ifRange = new Date((this.req.headers["if-range"] ?? "") as string);
-
-    if (
-      !range ||
-      ifRange < lm ||
-      (this.#encodings &&
-        !this.hasHeader("Content-Encoding") &&
-        !this.#encodings[0].allows("identity"))
-    ) {
+    if (!range) {
       const stream = createReadStream(url);
       return this.setHeader("Content-Length", size).send(stream);
     } else if (typeof range.start === "number" && range.start >= size) {

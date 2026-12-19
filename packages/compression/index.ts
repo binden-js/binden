@@ -1,5 +1,8 @@
 import { type Context, type IMiddlewareParams, Middleware } from "binden";
-import { codingWeights } from "binden/dist/src/headers/accept-encoding.js";
+import {
+  canonicalCoding,
+  codingWeights,
+} from "binden/dist/src/headers/accept-encoding.js";
 import { registerEncoding } from "binden/dist/src/response.js";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
@@ -29,7 +32,7 @@ export class Compression extends Middleware {
     const accepted = codingWeights(header);
     const allows = (coding: string) => {
       if (header === undefined) return true;
-      const name = coding === "x-gzip" ? "gzip" : coding;
+      const name = canonicalCoding(coding);
       if (accepted.has(name)) return accepted.get(name) !== 0;
       return accepted.has("*") ? accepted.get("*") !== 0 : name === "identity";
     };

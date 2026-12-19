@@ -3,6 +3,8 @@ import { deepStrictEqual, ok, rejects } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import type { Server } from "node:http";
+import { connect } from "node:net";
+import { PassThrough, Readable, pipeline } from "node:stream";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
@@ -514,5 +516,232 @@ describe("Compression", () => {
       (await gunzip(await res.body.arrayBuffer())).toString(),
       "payload",
     );
+  });
+
+  for (const mode of [
+    "end",
+    "write",
+    "writeHead",
+    "flushHeaders",
+    "pipe",
+    "pipeline",
+    "silent pipe",
+    "silent pipeline",
+    "empty",
+    "empty stream",
+  ] as const) {
+    it(`returns 406 for ${mode} and keeps serving requests`, async () => {
+      const completed = Promise.withResolvers<void>();
+      let source: Readable | undefined;
+      app.use(new Compression(), (ct: Context): void | Promise<void> => {
+        if (ct.request.url === "/next") return ct.text("ok");
+        const res = ct.response;
+        res.set({ Vary: "Origin", "Content-Length": 7, ETag: '"stale"' });
+        if (mode === "empty") return ct.send();
+        if (mode === "empty stream") return ct.send(Readable.from([]));
+        ct.done = true;
+        if (
+          mode === "pipe" ||
+          mode === "pipeline" ||
+          mode.startsWith("silent")
+        ) {
+          source = mode.startsWith("silent")
+            ? new PassThrough()
+            : Readable.from(["con", "tent"]);
+          if (mode.endsWith("pipeline")) {
+            pipeline(source, res, () => completed.resolve());
+          } else {
+            source.once("close", completed.resolve).pipe(res);
+          }
+          return;
+        }
+        setImmediate(() => {
+          if (mode === "writeHead") res.writeHead(200, "OK");
+          if (mode === "flushHeaders") res.flushHeaders();
+          if (mode === "write") res.write("con");
+          res.end(mode === "write" ? "tent" : "content", completed.resolve);
+        });
+      });
+
+      const result = await request(url, {
+        headers: { "accept-encoding": "*;q=0" },
+        signal: AbortSignal.timeout(2000),
+      });
+      deepStrictEqual(result.statusCode, 406);
+      deepStrictEqual(result.headers.vary, "Origin, Accept-Encoding");
+      deepStrictEqual(result.headers.etag, undefined);
+      deepStrictEqual(result.headers["content-encoding"], undefined);
+      deepStrictEqual(await result.body.text(), "");
+      if (!mode.startsWith("empty")) await completed.promise;
+      if (source) ok(source.destroyed);
+      const next = await request(new URL("/next", url), {
+        headers: { "accept-encoding": "identity" },
+        signal: AbortSignal.timeout(2000),
+      });
+      deepStrictEqual(next.statusCode, 200);
+      deepStrictEqual(await next.body.text(), "ok");
+    });
+  }
+
+  for (const [accept, ready, status, coding] of [
+    ["gzip", false, 200, "gzip"],
+    ["identity", false, 200, undefined],
+    ["*;q=0", false, 406, undefined],
+    ["gzip", true, 200, "gzip"],
+    ["gzip;q=0, *", true, 406, undefined],
+  ] as const) {
+    it(`negotiates HEAD like GET for ${accept} (pre-encoded: ${ready})`, async () => {
+      const body = ready ? zlib.gzipSync("content") : Buffer.from("content");
+      app.use(new Compression(), (ct: Context) => {
+        if (ready) ct.setHeader("Content-Encoding", "gzip");
+        return ct.setHeader("Content-Length", body.length).send(body);
+      });
+      for (const method of ["HEAD", "GET"] as const) {
+        const res = await request(url, {
+          method,
+          headers: { "accept-encoding": accept },
+          signal: AbortSignal.timeout(2000),
+        });
+        deepStrictEqual(res.statusCode, status);
+        deepStrictEqual(res.headers.vary, "Accept-Encoding");
+        deepStrictEqual(res.headers["content-encoding"], coding);
+        if (status === 200) {
+          deepStrictEqual(
+            res.headers["content-length"],
+            coding && !ready ? undefined : String(body.length),
+          );
+        } else {
+          deepStrictEqual(Number(res.headers["content-length"] ?? 0), 0);
+        }
+        const bytes = Buffer.from(await res.body.arrayBuffer());
+        if (method === "HEAD" || status === 406)
+          deepStrictEqual(bytes.length, 0);
+        else
+          deepStrictEqual(
+            (coding ? await gunzip(bytes) : bytes).toString(),
+            "content",
+          );
+      }
+    });
+  }
+
+  for (const [accept, coding, status] of [
+    ["X-Compress", "compress", 200],
+    ["x-compress;q=0, *", "compress", 406],
+    ["compress", "x-compress", 200],
+    ["compress;q=0, *", "x-compress", 406],
+  ] as const) {
+    it(`checks ${coding} against ${accept}`, async () => {
+      const body = Buffer.from([0x1f, 0x9d, 0x90, 0x41, 0x00]);
+      app.use(new Compression(), (ct: Context) =>
+        ct.setHeader("Content-Encoding", coding).send(body),
+      );
+      const res = await request(url, {
+        headers: { "accept-encoding": accept },
+      });
+      deepStrictEqual(res.statusCode, status);
+      deepStrictEqual(
+        res.headers["content-encoding"],
+        status === 200 ? coding : undefined,
+      );
+      deepStrictEqual(
+        Buffer.from(await res.body.arrayBuffer()),
+        status === 200 ? body : Buffer.alloc(0),
+      );
+    });
+  }
+
+  it("keeps queued responses intact when rejecting a pipeline", async () => {
+    const first = Promise.withResolvers<void>();
+    let reads = 0;
+    const source = new Readable({
+      read() {
+        reads++;
+      },
+    });
+    app.use(new Compression(), async (ct: Context) => {
+      if (ct.request.url === "/first") {
+        await first.promise;
+        return ct.text("first");
+      }
+      if (ct.request.url === "/last") return ct.text("last");
+      ct.done = true;
+      pipeline(source, ct.response, () => {});
+      setImmediate(first.resolve);
+    });
+
+    const socket = connect(Number(url.port), "127.0.0.1");
+    socket.setTimeout(2000, () => socket.destroy());
+    let raw = "";
+    socket.setEncoding("latin1").on("data", (chunk) => {
+      raw += chunk;
+    });
+    socket.write(
+      "GET /first HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n" +
+        "GET /reject HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: *;q=0\r\n\r\n" +
+        "GET /last HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+    );
+    await once(socket, "close");
+    deepStrictEqual(
+      [...raw.matchAll(/HTTP\/1\.1 (\d+)/gu)].map((m) => m[1]),
+      ["200", "406", "200"],
+    );
+    ok(raw.includes("last"));
+    deepStrictEqual(reads, 0);
+    ok(source.destroyed);
+  });
+
+  it("negotiates a HEAD stream without reading the source", async () => {
+    let reads = 0;
+    const source = new Readable({
+      read() {
+        reads++;
+        this.push(null);
+      },
+    });
+    app.use(new Compression(), (ct: Context) =>
+      ct.setHeader("Content-Length", 42).send(source),
+    );
+    const res = await request(url, {
+      method: "HEAD",
+      headers: { "accept-encoding": "gzip" },
+    });
+    deepStrictEqual(res.statusCode, 200);
+    deepStrictEqual(res.headers["content-encoding"], "gzip");
+    deepStrictEqual(res.headers["content-length"], undefined);
+    deepStrictEqual(await res.body.text(), "");
+    deepStrictEqual(reads, 0);
+    ok(source.destroyed);
+  });
+
+  it("keeps empty GET and HEAD responses unencoded", async () => {
+    app.use(new Compression(), (ct: Context) =>
+      ct.setHeader("Content-Length", 0).send(""),
+    );
+    for (const method of ["GET", "HEAD"] as const) {
+      const res = await request(url, {
+        method,
+        headers: { "accept-encoding": "gzip" },
+      });
+      deepStrictEqual(res.statusCode, 200);
+      deepStrictEqual(res.headers["content-encoding"], undefined);
+      deepStrictEqual(res.headers["content-length"], "0");
+      deepStrictEqual(await res.body.text(), "");
+    }
+  });
+
+  it("rejects a prohibited stream before its first byte", async () => {
+    const source = new PassThrough();
+    app.use(new Compression(), (ct: Context) =>
+      ct.setHeader("Content-Encoding", "gzip").send(source),
+    );
+    const res = await request(url, {
+      headers: { "accept-encoding": "gzip;q=0, *" },
+      signal: AbortSignal.timeout(2000),
+    });
+    deepStrictEqual(res.statusCode, 406);
+    deepStrictEqual(res.headers["content-encoding"], undefined);
+    deepStrictEqual(await res.body.text(), "");
+    ok(source.destroyed);
   });
 });

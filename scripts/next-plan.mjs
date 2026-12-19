@@ -128,8 +128,22 @@ export async function githubMerge(eventName, event, sha, parents, token) {
   return requireMergedPush(eventName, event, sha, parents, pullRequests ?? []);
 }
 
+function remoteTips(base = "next") {
+  const parentRef = "refs/heads/" + base;
+  const refs = parentRef === nextRef ? [nextRef] : [nextRef, parentRef];
+  const output = git(["ls-remote", "--refs", "origin", ...refs]);
+  const tips = new Map();
+  for (const line of output.split("\n")) {
+    const [sha, ref] = line.split("\t");
+    tips.set(ref, sha);
+  }
+  const next = tips.get(nextRef);
+  if (!next) throw new Error("The remote next branch is missing");
+  return { next, parent: tips.get(parentRef) };
+}
+
 export function remoteNext() {
-  return git(["ls-remote", "--exit-code", "origin", nextRef]).split("\t", 1)[0];
+  return remoteTips().next;
 }
 
 export function remoteRcTags() {
@@ -146,36 +160,58 @@ export function rehearsalBase(
   env,
   event,
   sha,
-  next,
+  { next, parent },
   checkAncestor = (ancestor, head) =>
     git(["merge-base", "--is-ancestor", ancestor, head]),
 ) {
   const onPush = env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === nextRef;
-  const stacked = event.pull_request?.base?.ref?.startsWith("codex/");
-  const onPR =
-    env.GITHUB_EVENT_NAME === "pull_request" &&
-    (event.pull_request?.base?.ref === "next" || stacked);
-  if (!onPR && !onPush)
-    throw new Error("Expected a push or pull request for next");
+  const pr = event.pull_request;
+  if (!onPush && !isNextPR(env, event))
+    throw new Error("Expected a push to next or a pull request outside main");
 
-  // A stacked PR rehearses the RC against next, not its unmerged parent.
-  const previousSha = onPush
-    ? event.before
-    : stacked
-      ? next
-      : event.pull_request.base.sha;
-  if (
-    sha !== (onPush ? env.GITHUB_SHA : event.pull_request.head.sha) ||
-    next !== (onPush ? sha : previousSha)
-  )
+  const stacked = !onPush && pr.base.ref !== "next";
+  if (sha !== (onPush ? env.GITHUB_SHA : pr.head.sha))
     throw new Error(
-      "The checkout or next base moved. Re-run against the updated branch",
+      "The checkout does not match the event SHA. Re-run on the current commit.",
     );
-  if (onPR && stacked) checkAncestor(next, sha);
-  return { onPush, previousSha };
+  if (!stacked && next !== (onPush ? sha : pr.base.sha))
+    throw new Error("The next base moved. Re-run against the updated branch.");
+  if (stacked) {
+    const branch = pr.base.ref;
+    if (!parent)
+      throw new Error(
+        `The parent branch ${branch} is missing. Update the PR base.`,
+      );
+    if (parent !== pr.base.sha)
+      throw new Error(
+        `The parent branch ${branch} moved. Update the PR before rehearsing.`,
+      );
+    for (const [name, tip] of [
+      [branch, parent],
+      ["next", next],
+    ]) {
+      try {
+        checkAncestor(tip, sha);
+      } catch (cause) {
+        if (cause?.status !== 1) throw cause;
+        throw new Error(
+          `The current ${name} tip is not an ancestor of this PR. Update the branch before rehearsing.`,
+          { cause },
+        );
+      }
+    }
+  }
+  return { onPush, previousSha: onPush ? event.before : next };
 }
 
-async function main() {
+export function isNextPR(env, event) {
+  const base = event?.pull_request?.base?.ref;
+  return env.GITHUB_EVENT_NAME === "pull_request" && !!base && base !== "main";
+}
+
+export async function writeNextPlan(
+  event = read(process.env.GITHUB_EVENT_PATH),
+) {
   const env = process.env;
   const sha = git(["rev-parse", "HEAD"]);
   const base = env.BINDEN_NEXT_BASE;
@@ -185,8 +221,8 @@ async function main() {
     env.GITHUB_REPOSITORY !== "binden-js/binden"
   )
     throw new Error("Expected the Binden next workflow and its starting SHA");
-  const event = read(env.GITHUB_EVENT_PATH);
-  const { onPush, previousSha } = rehearsalBase(env, event, sha, remoteNext());
+  const tips = remoteTips(event.pull_request?.base?.ref);
+  const { onPush, previousSha } = rehearsalBase(env, event, sha, tips);
   const pullRequest = onPush
     ? await githubMerge(
         env.GITHUB_EVENT_NAME,
@@ -217,4 +253,4 @@ async function main() {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
-  await main();
+  await writeNextPlan();

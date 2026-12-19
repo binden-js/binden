@@ -58,6 +58,11 @@ describe("AcceptEncoding", () => {
     deepStrictEqual(parsed[5].toString(), "identity;q=0.1");
   });
 
+  it("resolves x-compress before deduplicating codings", () => {
+    const parsed = AcceptEncoding.fromString("X-COMPRESS;q=0, compress, GZIP");
+    deepStrictEqual(parsed.map(String), ["gzip", "compress;q=0"]);
+  });
+
   it("validates weights and takes the first valid coding before sorting", () => {
     const parsed = AcceptEncoding.fromString([
       "GZip;Q=bad, gzip;q=0, x-gzip",

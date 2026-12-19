@@ -26,6 +26,8 @@ export class BindenRequest extends IncomingMessage {
   #if_modified_since?: IfModifiedSince | null;
   #range?: readonly Range[];
   #query?: ParsedUrlQuery;
+  #search?: string;
+  #URL?: URL;
 
   public get accept_encoding(): AcceptEncoding[] {
     if (!this.#accept_encoding) {
@@ -111,8 +113,10 @@ export class BindenRequest extends IncomingMessage {
   }
 
   public get query(): ParsedUrlQuery {
-    if (!this.#query) {
-      this.#query = parse(this.URL.search.substring(1));
+    const { search } = this.URL;
+    if (!this.#query || this.#search !== search) {
+      this.#query = parse(search.substring(1));
+      this.#search = search;
     }
 
     const query: ParsedUrlQuery = {};
@@ -137,8 +141,11 @@ export class BindenRequest extends IncomingMessage {
   }
 
   public get URL(): URL {
-    const { protocol, url = "/", headers } = this;
-    const { host = "" } = headers;
-    return new URL(url, `${protocol}//${host}`);
+    if (!this.#URL) {
+      const { protocol, url = "/", headers } = this;
+      const { host = "" } = headers;
+      this.#URL = new URL(url, `${protocol}//${host}`);
+    }
+    return this.#URL;
   }
 }

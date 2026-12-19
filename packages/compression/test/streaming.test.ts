@@ -5,7 +5,7 @@ import type { ReadStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { it, type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
@@ -111,6 +111,7 @@ for (const mode of ["flushHeaders", "writeHead", "pairs"]) {
 for (const [method, status] of [
   ["HEAD", 200],
   ["GET", 204],
+  ["GET", 205],
   ["GET", 304],
 ] as const) {
   it(`skips stream consumption on ${method} ${status}`, async (t) => {
@@ -127,7 +128,10 @@ for (const [method, status] of [
     const res = await request(await serve(t, app), { method });
     equal(res.statusCode, status);
     equal(await res.body.text(), "");
-    equal(res.headers["content-encoding"], undefined);
+    equal(
+      res.headers["content-encoding"],
+      method === "HEAD" ? "br" : undefined,
+    );
     equal(reads, 0);
     ok(source.destroyed);
   });
@@ -287,3 +291,128 @@ it("drops a stale coding on an empty response", async (t) => {
   equal(res.headers["content-encoding"], undefined);
   equal(await res.body.text(), "");
 });
+
+for (const accept of ["identity", "gzip"]) {
+  it(`rejects a source closed before end for ${accept}`, async (t) => {
+    const source = new Readable({
+      read() {
+        this.destroy();
+      },
+    });
+    const failed = Promise.withResolvers<unknown>();
+    const app = new Binden().use(new Compression(), async (ct: Context) => {
+      try {
+        await ct.send(source);
+        failed.resolve(null);
+      } catch (error) {
+        failed.resolve(error);
+        throw error;
+      }
+    });
+    const res = await request(await serve(t, app), {
+      headers: { "accept-encoding": accept },
+      signal: AbortSignal.timeout(2000),
+    });
+    equal(res.statusCode, 500);
+    equal(await res.body.text(), "");
+    ok((await failed.promise) instanceof Error);
+    ok(source.destroyed);
+  });
+
+  it(`releases an open source on disconnect for ${accept}`, async (t) => {
+    const source = new PassThrough();
+    const closed = once(source, "close");
+    const sent = Promise.withResolvers<void>();
+    const rejected = rejects(sent.promise);
+    const app = new Binden().use(new Compression(), async (ct: Context) => {
+      const pending = ct.send(source);
+      pending.then(sent.resolve, sent.reject);
+      source.write(randomBytes(128 * 1024));
+      await pending;
+    });
+    const res = await request(await serve(t, app), {
+      headers: { "accept-encoding": accept },
+      signal: AbortSignal.timeout(3000),
+    });
+    res.body.on("error", () => {}).destroy();
+    await rejected;
+    await closed;
+    ok(source.destroyed);
+  });
+}
+
+it("releases a source if its coding becomes unacceptable before the first byte", async (t) => {
+  const source = new PassThrough();
+  const closed = once(source, "close");
+  const failed = Promise.withResolvers<unknown>();
+  const app = new Binden().use(new Compression(), async (ct: Context) => {
+    const pending = ct.send(source);
+    ct.setHeader("Content-Encoding", "gzip");
+    source.write("first");
+    try {
+      await pending;
+      failed.resolve(null);
+    } catch (error) {
+      failed.resolve(error);
+      throw error;
+    }
+  });
+  const res = await request(await serve(t, app), {
+    headers: { "accept-encoding": "gzip;q=0, *" },
+    signal: AbortSignal.timeout(2000),
+  });
+  equal(res.statusCode, 406);
+  equal(res.headers["content-encoding"], undefined);
+  equal(await res.body.text(), "");
+  ok((await failed.promise) instanceof Error);
+  await closed;
+  ok(source.destroyed);
+});
+
+it("refuses a silent source without waiting for readable", async (t) => {
+  const source = new PassThrough();
+  const closed = once(source, "close");
+  t.after(() => {
+    source.destroy();
+  });
+  const app = new Binden().use(new Compression(), (ct: Context) =>
+    ct.send(source),
+  );
+  const res = await request(await serve(t, app), {
+    headers: { "accept-encoding": "*;q=0" },
+    signal: AbortSignal.timeout(1500),
+  });
+  equal(res.statusCode, 406);
+  equal(await res.body.text(), "");
+  await closed;
+});
+
+for (const method of ["flushHeaders", "writeHead"]) {
+  it(`rejects a pending send on 406 from ${method}`, async (t) => {
+    const source = new PassThrough();
+    t.after(() => {
+      source.destroy();
+    });
+    const sent = Promise.withResolvers<void>();
+    const rejected = rejects(sent.promise, { status: 406 });
+    const app = new Binden().use(new Compression(), async (ct: Context) => {
+      const pending = ct.send(source);
+      pending.then(sent.resolve, sent.reject);
+      ct.setHeader("Content-Encoding", "gzip");
+      if (method === "flushHeaders") ct.response.flushHeaders();
+      else ct.response.writeHead(200);
+      await pending;
+    });
+    const [res] = await Promise.all([
+      request(await serve(t, app), {
+        headers: { "accept-encoding": "gzip;q=0, *" },
+        signal: AbortSignal.timeout(2000),
+      }),
+      rejected,
+    ]);
+    equal(res.statusCode, 406);
+    equal(await res.body.text(), "");
+    ok(source.destroyed);
+    equal(source.listenerCount("readable"), 0);
+  });
+}

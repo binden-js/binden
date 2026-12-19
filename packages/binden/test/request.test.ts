@@ -1,5 +1,5 @@
 /* eslint-disable init-declarations */
-import { deepStrictEqual, ok } from "node:assert";
+import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { type Server, createServer } from "node:http";
 import { stringify, parse } from "node:querystring";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -186,6 +186,17 @@ describe("BindenRequest", () => {
           ok(Array.isArray(request.query.b));
           deepStrictEqual(request.query.b.pop(), "3");
           deepStrictEqual(request.query, expected);
+
+          const previous = request.query;
+          request.URL.searchParams.append("b", "5");
+          request.URL.searchParams.delete("a");
+          deepStrictEqual(request.query, { b: ["2", "3", "5"], c: "4" });
+          deepStrictEqual(previous, expected);
+
+          request.URL.search = "?q=one+two&q=three%2Bfour";
+          deepStrictEqual(request.query, { q: ["one two", "three+four"] });
+          request.URL.search = "";
+          deepStrictEqual(request.query, {});
         } catch (error) {
           reject(error);
         } finally {
@@ -196,8 +207,7 @@ describe("BindenRequest", () => {
 
     const urlQuery = new URL(url);
     urlQuery.search = stringify(query);
-    await fetch(urlQuery.toString());
-    await serverPromise;
+    await Promise.all([fetch(urlQuery.toString()), serverPromise]);
   });
 
   it(".body", async () => {
@@ -325,7 +335,14 @@ describe("BindenRequest", () => {
     const serverPromise = new Promise<void>((resolve, reject) => {
       server.once("request", (request, response) => {
         try {
-          deepStrictEqual(request.URL, newUrl);
+          const parsed = request.URL;
+          deepStrictEqual(parsed, newUrl);
+          strictEqual(request.URL, parsed);
+
+          request.url = "/changed";
+          request.headers.host = "changed.example";
+          strictEqual(request.URL, parsed);
+          deepStrictEqual(request.URL.href, newUrl.href);
         } catch (error) {
           reject(error);
         } finally {
@@ -334,8 +351,7 @@ describe("BindenRequest", () => {
       });
     });
 
-    await fetch(newUrl.toString());
-    await serverPromise;
+    await Promise.all([fetch(newUrl.toString()), serverPromise]);
   });
 
   it(".header()", async () => {
