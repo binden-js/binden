@@ -504,19 +504,21 @@ describe("Multipart", () => {
     { fields: 1 },
     { fileSize: 1 },
     { files: 1 },
-    { parts: 1 },
+    { parts: 2 },
     {},
   ]) {
     it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
-      let observed: Context | undefined;
+      let firstRequest: Context["request"] | undefined;
       let calls = 0;
       app.use(
         (ct: Context) => {
-          observed = ct;
+          firstRequest ??= ct.request;
         },
         multipart({ limits }),
-        () => {
+        async (ct: Context) => {
           calls++;
+          ok(ct.request.body instanceof FormData);
+          await ct.json(ct.request.body.getAll("first"));
         },
       );
       const body = new FormData();
@@ -533,9 +535,17 @@ describe("Multipart", () => {
       const response = await fetch(url, { method: "POST", ...options });
       deepEqual(response.status, 415);
       await response.text();
-      ok(observed);
-      deepEqual(observed.request.body, undefined);
+      ok(firstRequest);
+      deepEqual(firstRequest.body, undefined);
       deepEqual(calls, 0);
+
+      const valid = new FormData();
+      valid.append("first", "b");
+      const success = await fetch(url, { method: "POST", body: valid });
+      deepEqual(success.status, 200);
+      deepEqual(await success.json(), ["b"]);
+      deepEqual(calls, 1);
+      deepEqual(firstRequest.body, undefined);
     });
   }
 
@@ -570,6 +580,46 @@ describe("Multipart", () => {
           Buffer.from(await result.arrayBuffer()),
           Buffer.from(value).subarray(0, fileSize),
         );
+    });
+  }
+
+  for (const parts of [0, 2]) {
+    it(`rejects an unfinished extra file at parts=${parts}`, async () => {
+      let firstRequest: Context["request"] | undefined;
+      let calls = 0;
+      app.use(
+        (ct: Context) => {
+          firstRequest = ct.request;
+        },
+        multipart({ limits: Object.freeze({ parts }) }),
+        () => {
+          calls++;
+        },
+      );
+
+      const client = request(url, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+        signal: AbortSignal.timeout(3000),
+      });
+      const field =
+        '--x\r\nContent-Disposition: form-data; name="key"\r\n\r\na';
+      const file =
+        '--x\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nb';
+      try {
+        const response = once(client, "response");
+        // Leave the last file open. The parser must reject it before the next boundary.
+        if (parts) client.write(field + "\r\n" + file + "\r\n");
+        client.write(file);
+        const [result] = await response;
+        deepEqual(result.statusCode, 415);
+        result.resume();
+        ok(firstRequest);
+        deepEqual(firstRequest.body, undefined);
+        deepEqual(calls, 0);
+      } finally {
+        client.destroy();
+      }
     });
   }
 

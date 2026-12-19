@@ -131,7 +131,17 @@ const MyMiddleware = (context): void => {
 };
 ```
 
-- `.url` - parsed `URL` object
+- `.url` - the same mutable `URL` as `context.request.URL`, shared by all contexts for this request.
+
+Changing `pathname` affects subsequent route matches. It does not restart routing.
+Use `new URL(context.url.href)` if you need a private copy.
+
+```typescript
+app.use("/old", (context) => {
+  context.url.pathname = "/new";
+});
+app.use("/new", (context) => context.text("Hello"));
+```
 
 ```typescript
 const {
@@ -383,7 +393,10 @@ if (protocol !== "https:") {
 }
 ```
 
-- `.secure` - same as `request.protocol === "https:"`
+- `.URL` - parsed once on first access, including access during route matching.
+  Later changes to `request.url` or `request.headers.host` do not rebuild it.
+  Modify `request.URL` directly to rewrite the parsed address.
+- `.secure` - same as `request.URL.protocol === "https:"`
 
 ```typescript
 const { secure } = request;
@@ -392,12 +405,14 @@ if (!secure) {
 }
 ```
 
-- `.query` - A copy of `URL.search` parsed by the `querystring.parse()` method
+- `.query` - a copy of the current query, including copies of arrays for repeated keys.
+  Binden uses `querystring.parse()` and reparses only when `request.URL.search` changes.
 
 ```typescript
-const { query } = request;
-// same as
-const query = { ...parse(this.URL.search.substring(1)) };
+request.URL.search = "?tag=one";
+const first = request.query;
+request.URL.searchParams.append("tag", "two");
+// first.tag is "one". The next read of request.query.tag returns ["one", "two"].
 ```
 
 ### BindenResponse

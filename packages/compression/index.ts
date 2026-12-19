@@ -1,4 +1,9 @@
-import { Context, type IMiddlewareParams, Middleware } from "binden";
+import { type Context, type IMiddlewareParams, Middleware } from "binden";
+import {
+  canonicalCoding,
+  codingWeights,
+} from "binden/dist/src/headers/accept-encoding.js";
+import { registerEncoding } from "binden/dist/src/response.js";
 import { createBrotliCompress, createDeflate, createGzip } from "node:zlib";
 
 export const DefaultCompression = "br";
@@ -22,104 +27,52 @@ export class Compression extends Middleware {
   }
 
   public run(context: Context): Context {
-    const format = Compression.#getFormat(context, this.format);
-
-    if (format === "identity") {
-      return context;
-    }
-
-    const { response } = context;
-
-    const raw = response.getHeader("Content-Encoding");
-
-    response.setHeader(
-      "Content-Encoding",
-      typeof raw === "undefined"
-        ? format
-        : [format, ...(Array.isArray(raw) ? raw : [`${raw}`])],
-    );
-
-    const compress =
-      format === "br"
-        ? createBrotliCompress()
-        : format === "deflate"
-          ? createDeflate()
-          : createGzip();
-
-    compress.pipe(response);
-
-    const proxyResponse = new Proxy(response, {
-      get(_r, p: string): unknown {
-        if (p === "write") {
-          return function write(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: (error?: Error | null) => void,
-          ): void {
-            compress.write(data, encoding, cb);
-          };
-        } else if (p === "end") {
-          return function end(
-            data: unknown,
-            encoding: BufferEncoding,
-            cb?: () => void,
-          ): void {
-            compress.end(data, encoding, cb);
-          };
-        }
-
-        return (response as unknown as Record<string, unknown>)[p];
-      },
+    const { request, response } = context;
+    const header = request.headers["accept-encoding"];
+    const accepted = codingWeights(header);
+    const allows = (coding: string) => {
+      if (header === undefined) return true;
+      const name = canonicalCoding(coding);
+      if (accepted.has(name)) return accepted.get(name) !== 0;
+      return accepted.has("*") ? accepted.get("*") !== 0 : name === "identity";
+    };
+    const format =
+      header === undefined
+        ? this.format === "auto"
+          ? DefaultCompression
+          : this.format
+        : Compression.#getFormat(accepted, this.format);
+    response[registerEncoding]({
+      allows,
+      format,
+      create:
+        format === "br"
+          ? createBrotliCompress
+          : format === "gzip"
+            ? createGzip
+            : createDeflate,
     });
-
-    return new Proxy(context, {
-      get(_ct, p: string): unknown {
-        if (p === "response") {
-          return proxyResponse;
-        }
-
-        return (context as unknown as Record<string, unknown>)[p];
-      },
-
-      set(_ct, p: string, value: unknown): boolean {
-        (context as unknown as Record<string, unknown>)[p] = value;
-        return true;
-      },
-    });
+    return context;
   }
 
   static #getFormat(
-    context: Context,
+    accepted: Map<string, number | null>,
     format: IComressFormats,
-  ): Exclude<IComressFormats, "auto"> | "identity" {
-    if (format !== "auto") {
-      return format;
+  ): Exclude<IComressFormats, "auto"> | "identity" | null {
+    const offered =
+      format === "auto" ? (["br", "gzip", "deflate"] as const) : [format];
+    const ranked = [...accepted].sort(([, a], [, b]) => (b ?? 1) - (a ?? 1));
+    for (const [encoding, q_value] of ranked) {
+      if (q_value === 0) continue;
+      if (encoding === "identity") return encoding;
+
+      const match = offered.find((item) =>
+        encoding === "*" ? !accepted.has(item) : item === encoding,
+      );
+      if (match) return match;
     }
 
-    const { accept_encoding } = context.request;
-
-    if (!accept_encoding.length) {
-      return DefaultCompression;
-    }
-
-    for (const { encoding } of accept_encoding) {
-      /* eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check */
-      switch (encoding) {
-        case "*":
-          return DefaultCompression;
-        case "identity":
-          return "identity";
-        case "x-gzip":
-          return "gzip";
-        case "br":
-        case "deflate":
-        case "gzip":
-          return encoding;
-        default:
-          break;
-      }
-    }
-
+    if (accepted.has("identity") || accepted.get("*") === 0) return null;
     return "identity";
   }
 }

@@ -16,6 +16,14 @@ import Compression from "@binden/compression";
 app.use(Compression);
 ```
 
+Automatic negotiation prefers Brotli when `Accept-Encoding` is absent. An empty header requests an uncompressed response. Equal weights follow client order. The first valid weight for a coding wins, including the aliases `x-gzip` for `gzip` and `x-compress` for `compress`. A fixed format also respects client restrictions. If neither a supported format nor identity is acceptable, the response is HTTP 406. Responses vary on `Accept-Encoding`.
+
+HEAD describes the GET representation without compressing a body. Dynamic compression weakens strong ETags and removes the original length and digest fields. An accepted pre-encoded response keeps its bytes and validators. Status 205 has no content.
+
+`sendFile()` checks encoding availability before returning 304. It applies a range to a successful GET when the selected bytes are available without dynamic compression. An `If-Range` condition requires an exact strong ETag match. Dates result in a full response because a file timestamp cannot rule out multiple changes in the same second.
+
+On refusal, `await context.send(stream)` passes a 406 error to Binden’s error handler. Direct writes and pipes receive an empty 406 response. With `context.send(context.request)` or `context.request.pipe(context.response)`, the server can finish reading the upload and reuse the connection. Node.js controls cancellation in `pipeline()`. Its callback may receive `ERR_STREAM_PREMATURE_CLOSE`, and destroying the incoming request can close the socket before the response reaches the client.
+
 ### Test
 
 ```bash

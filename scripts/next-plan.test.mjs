@@ -1,6 +1,7 @@
 import { deepEqual, equal, rejects, throws } from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isNextPR,
   nextTags,
   planNext,
   rehearsalBase,
@@ -223,27 +224,74 @@ test("publish credentials are confined to the next push workflow", () => {
   }
 });
 
-test("direct and stacked PRs rehearse against the current completed next RC", async () => {
-  const env = { GITHUB_EVENT_NAME: "pull_request" };
-  const pr = (ref, sha) => ({
-    pull_request: { base: { ref, sha }, head: { sha: head } },
-  });
-  const direct = pr("next", first);
-  const stacked = pr("codex/parent", base);
-  const ancestors = new Set([first]);
-  const check = (ancestor, commit) => {
-    equal(commit, head);
-    if (!ancestors.has(ancestor)) throw new Error("not an ancestor");
+const prEnv = { GITHUB_EVENT_NAME: "pull_request" };
+const pr = (ref, sha) => ({
+  pull_request: { base: { ref, sha }, head: { sha: head } },
+});
+
+test("stacked PRs reject missing and moved parent branches before checking ancestry", () => {
+  const event = pr("feature/example", base);
+  const check = () => {
+    throw new Error("Unexpected ancestry check");
   };
-  const rehearse = (event, next) =>
-    rehearsalBase(env, event, head, next, check);
+  const rehearse = (parent) =>
+    rehearsalBase(prEnv, event, head, { next: first, parent }, check);
+  throws(() => rehearse(), /feature\/example.*missing/u);
+  throws(() => rehearse(second), /feature\/example.*moved/u);
+});
+
+test("stacked PRs must include both remote tips", () => {
+  const event = pr("feature/example", base);
+  const rehearse = (missing) =>
+    rehearsalBase(
+      prEnv,
+      event,
+      head,
+      { next: first, parent: base },
+      (sha, commit) => {
+        equal(commit, head);
+        if (sha === missing)
+          throw Object.assign(new Error("not an ancestor"), { status: 1 });
+      },
+    );
+  throws(() => rehearse(base), /feature\/example.*not an ancestor/u);
+  throws(() => rehearse(first), /next.*not an ancestor/u);
+});
+
+test("stacked PRs preserve Git failures other than a negative ancestry result", () => {
+  const event = pr("feature/example", base);
+  const refs = { next: first, parent: base };
+  for (const status of [128, undefined]) {
+    const failure = Object.assign(new Error("git failed"), { status });
+    throws(
+      () =>
+        rehearsalBase(prEnv, event, head, refs, () => {
+          throw failure;
+        }),
+      (error) => error === failure,
+    );
+  }
+});
+
+test("direct and stacked PRs rehearse against the current completed next RC", async () => {
+  const direct = pr("next", first);
+  const stacked = pr("feature/example", base);
+  const rehearse = (event, next, checkout = head) =>
+    rehearsalBase(prEnv, event, checkout, { next, parent: base }, () => {});
   const expected = { onPush: false, previousSha: first };
+  equal(isNextPR({}, undefined), false);
+  equal(isNextPR({ GITHUB_EVENT_NAME: "push" }, stacked), false);
+  equal(isNextPR(prEnv, pr("main", first)), false);
+  equal(isNextPR(prEnv, direct), true);
   deepEqual(rehearse(direct, first), expected);
-  deepEqual(rehearse(stacked, first), expected);
+  for (const branch of ["feature/example", "fix/parent", "development"]) {
+    const event = pr(branch, base);
+    equal(isNextPR(prEnv, event), true);
+    deepEqual(rehearse(event, first), expected);
+  }
   throws(() => rehearse(pr("main", first), first), /Expected a push/u);
   throws(() => rehearse(direct, second), /base moved/u);
-  throws(() => rehearsalBase(env, stacked, base, first, check), /checkout/u);
-  throws(() => rehearse(stacked, second), /not an ancestor/u);
+  throws(() => rehearse(stacked, first, base), /checkout/u);
   const plan = (next, number) =>
     planNext({
       ...rehearse(stacked, next),
@@ -252,7 +300,26 @@ test("direct and stacked PRs rehearse against the current completed next RC", as
       tags: tags([[next, number]]),
       getRelease: completed,
     });
-  equal((await plan(first, 6)).version, "4.0.0-rc.7");
-  ancestors.add(second);
-  equal((await plan(second, 7)).version, "4.0.0-rc.8");
+  equal((await plan(first, 7)).version, "4.0.0-rc.8");
+  equal((await plan(second, 8)).version, "4.0.0-rc.9");
+});
+
+test("only a push to the current next tip uses the previous push SHA", () => {
+  const env = { GITHUB_EVENT_NAME: "push", GITHUB_REF: ref, GITHUB_SHA: head };
+  const event = { before: first };
+  deepEqual(rehearsalBase(env, event, head, { next: head }), {
+    onPush: true,
+    previousSha: first,
+  });
+  throws(
+    () => rehearsalBase(env, event, head, { next: second }),
+    /base moved/u,
+  );
+  throws(
+    () =>
+      rehearsalBase({ ...env, GITHUB_REF: "refs/heads/main" }, event, head, {
+        next: head,
+      }),
+    /Expected a push/u,
+  );
 });
