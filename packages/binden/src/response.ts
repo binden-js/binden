@@ -8,7 +8,13 @@ import {
   validateHeaderValue,
   STATUS_CODES,
 } from "node:http";
-import { pipeline, Readable, type Transform, Writable } from "node:stream";
+import {
+  finished,
+  pipeline,
+  Readable,
+  type Transform,
+  Writable,
+} from "node:stream";
 import { pathToFileURL } from "node:url";
 import { BindenError } from "./error.js";
 import ContentRange from "./headers/content-range.js";
@@ -157,7 +163,12 @@ export class BindenResponse<
   }
 
   public [prepareError](): boolean {
-    if (this.#input) return true;
+    if (this.#input) {
+      // Let a completed end() flush. A partial compressed body cannot be
+      // followed by a plain error response.
+      if (!this.#input.writableEnded) this.destroy();
+      return true;
+    }
     if (this.headersSent) return false;
     if (this.#encodings) {
       this.#vary();
@@ -248,12 +259,14 @@ export class BindenResponse<
       },
     });
     const close = (): void => {
-      input.destroy();
+      if (!this.writableFinished) output.destroy();
     };
     this.once("close", close);
-    input.on("drain", () => this.emit("drain"));
+    const drain = () => this.emit("drain");
+    input.on("drain", drain);
     pipeline([...streams, output], (error) => {
       this.off("close", close);
+      input.off("drain", drain);
       if (error) this.destroy(error);
     });
   }
@@ -357,14 +370,20 @@ export class BindenResponse<
       if (done) process.nextTick(done);
       return !this.#refused;
     }
-    const args: [unknown, BufferEncoding, typeof callback] = [
-      chunk,
-      encoding as BufferEncoding,
-      callback,
-    ];
-    return this.#input ? this.#input.write(...args) : super.write(...args);
+    if (!this.#input)
+      return super.write(chunk, encoding as BufferEncoding, callback);
+    return typeof encoding === "function"
+      ? this.#input.write(chunk, encoding)
+      : this.#input.write(chunk, encoding as BufferEncoding, callback);
   }
 
+  public override end(callback?: () => void): this;
+  public override end(chunk: unknown, callback?: () => void): this;
+  public override end(
+    chunk: unknown,
+    encoding?: BufferEncoding,
+    callback?: () => void,
+  ): this;
   public override end(
     chunk?: unknown,
     encoding?: BufferEncoding | (() => void),
@@ -420,62 +439,114 @@ export class BindenResponse<
     data?: Buffer | Readable | bigint | number | string,
     encoding?: BufferEncoding,
   ): Promise<void> {
-    if (this.writableEnded) {
-      return Promise.resolve();
+    const source = data instanceof Readable ? data : undefined;
+    if (this.writableFinished || this.destroyed) {
+      if (source) this.#dispose(source);
+      return this.writableFinished
+        ? Promise.resolve()
+        : Promise.reject(new Error("Response closed"));
     }
-
     if (
       this.#encodings &&
       !this.headersSent &&
       this.#select(this.statusCode) === "reject"
     ) {
-      if (data instanceof Readable) this.#dispose(data);
+      if (source) this.#dispose(source);
       return Promise.reject(new BindenError(406));
     }
+    return new Promise<void>((resolve, reject) => {
+      let stop: (() => void) | undefined;
+      const finish = (): void => {
+        // An explicit writeHead/flushHeaders can refuse a pending send
+        // before the source has produced its first byte.
+        if (this.#refused) return fail(new BindenError(406));
+        cleanup();
+        resolve();
+      };
+      const fail = (error: Error): void => {
+        cleanup();
+        if (source) this.#dispose(source);
+        reject(error);
+      };
+      const close = (): void =>
+        fail(new Error("Response closed before finish"));
+      const cleanup = (): void => {
+        this.off("finish", finish).off("error", fail).off("close", close);
+        source?.off("readable", start);
+        source?.unpipe(this.#input ?? this);
+        stop?.();
+      };
+      const start = (): void => {
+        if (!source || this.#refused) return;
+        try {
+          // Wait for data before committing, so an open/read failure can still
+          // become an HTTP error. Pipe straight to the stream that owns drain.
+          if (this.#encodings && !this.headersSent) {
+            // Headers may have changed while the source was opening.
+            if (this.#select(this.statusCode) === "reject") {
+              fail(new BindenError(406));
+              return;
+            }
+            if (!source.readableLength) {
+              source.resume();
+              this.end();
+              return;
+            }
+            this.flushHeaders();
+          }
+          source.pipe(this.#input ?? this);
+        } catch (error) {
+          fail(error as Error);
+        }
+      };
 
-    if (typeof data === "undefined" || data === "") {
-      return new Promise<void>((resolve) => {
-        this.end(resolve);
-      });
-    } else if (data instanceof Readable) {
-      if (
-        this.statusCode === 205 ||
-        (this.#encodings && this.req.method === "HEAD")
-      ) {
-        this.#dispose(data);
-        return new Promise<void>((resolve) => {
-          if (
-            !this.headersSent &&
-            Number(this.getHeader("Content-Length")) !== 0
-          )
-            this.writeHead(this.statusCode);
-          this.end(resolve);
-        });
+      this.once("finish", finish).once("error", fail).once("close", close);
+      if (this.writableEnded || this.#input?.writableEnded) {
+        if (source) this.#dispose(source);
+        return;
       }
-      return new Promise<void>((resolve, reject) => {
-        data.once("error", reject).once("end", resolve).pipe(this);
-      });
-    }
+      if (source) {
+        if (
+          this.req.method === "HEAD" ||
+          this.#select(this.statusCode) === "empty"
+        ) {
+          this.#dispose(source);
+          try {
+            this.end();
+          } catch (error) {
+            fail(error as Error);
+          }
+          return;
+        }
+        stop = finished(source, { writable: false }, (error) => {
+          if (error) fail(error);
+        });
+        if (
+          this.#encodings &&
+          !this.headersSent &&
+          !source.readableLength &&
+          !source.readableEnded
+        ) {
+          source.once("readable", start);
+        } else start();
+        return;
+      }
 
-    if (
-      !this.headersSent &&
-      typeof this.getHeader("Content-Type") === "undefined"
-    ) {
-      this.setHeader("Content-Type", ct_text);
-    }
-
-    if (typeof data === "string" && encoding) {
-      return new Promise<void>((resolve) => {
-        this.end(data, encoding, resolve);
-      });
-    } else if (data instanceof Buffer || typeof data === "string") {
-      return new Promise<void>((resolve) => {
-        this.end(data, resolve);
-      });
-    }
-
-    return new Promise<void>((resolve) => {
-      this.end(data.toString(), resolve);
+      try {
+        if (data === undefined || data === "") this.end();
+        else {
+          if (!this.headersSent && !this.hasHeader("Content-Type"))
+            this.setHeader("Content-Type", ct_text);
+          this.end(
+            typeof data === "string" || Buffer.isBuffer(data)
+              ? data
+              : data.toString(),
+            encoding as BufferEncoding,
+          );
+        }
+      } catch (error) {
+        fail(error as Error);
+      }
     });
   }
 

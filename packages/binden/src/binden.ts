@@ -237,10 +237,7 @@ export class Binden {
   #errorHandler(context: Context, error: unknown): void {
     const { response, log } = context;
     if (response.writableEnded || response.destroyed) return;
-    if (response[prepareError]()) {
-      response.destroy();
-      return;
-    }
+    if (response[prepareError]()) return;
     const base = { context, error };
     if (this.#error_handler) {
       log.trace("Passing error to the provided `error_handler`", base);

@@ -122,6 +122,7 @@ checkConsumer(
   });
   logger.child().info("no fields");
   const app = new Binden({ logger });
+  app.use("/invalid", new Compression({ format: "gzip" }), new BodyParser());
   app.use(new BodyParser(), new Multipart(), new Compression(), (context) => {
     assert.equal(context.log, logger);
     assert.ok(context.response instanceof BindenResponse);
@@ -137,6 +138,15 @@ checkConsumer(
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     const url = "http://127.0.0.1:" + address.port;
+    const invalid = await fetch(url + "/invalid", {
+      method: "POST",
+      headers: { "content-type": "application/json", "accept-encoding": "gzip" },
+      body: "{",
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(invalid.status, 415);
+    assert.equal(invalid.headers.get("content-encoding"), null);
+    assert.equal(await invalid.text(), "");
     const form = new FormData();
     form.set("value", "multipart");
     for (const [options, expected] of [

@@ -24,6 +24,10 @@ HEAD describes the GET representation without compressing a body. Dynamic compre
 
 On refusal, `await context.send(stream)` passes a 406 error to Binden’s error handler. Direct writes and pipes receive an empty 406 response. With `context.send(context.request)` or `context.request.pipe(context.response)`, the server can finish reading the upload and reuse the connection. Node.js controls cancellation in `pipeline()`. Its callback may receive `ERR_STREAM_PREMATURE_CLOSE`, and destroying the incoming request can close the socket before the response reaches the client.
 
+Compression starts on the first write, nonempty end, explicit `writeHead()` or `flushHeaders()`. If identity is forbidden for a file range, the server can ignore Range and send the complete compressed file with HTTP 200.
+
+`await context.send(stream)` waits for HTTP `finish`. If the source closes prematurely, the client disconnects, or a late header change causes a 406, the pending send rejects and releases the source. Empty responses and errors handled before writing have no compression header. If middleware fails during a partial encoded response, Binden closes the connection to prevent an unencoded error from corrupting the stream.
+
 ### Test
 
 ```bash
