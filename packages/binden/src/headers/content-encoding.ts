@@ -1,3 +1,4 @@
+import { BindenError } from "../error.js";
 import AcceptEncoding from "./accept-encoding.js";
 
 export type IEncodings = "br" | "compress" | "deflate" | "gzip" | "x-gzip";
@@ -19,18 +20,22 @@ export class ContentEncoding
   }
 
   public static fromString(input?: string): ContentEncoding[] {
-    if (typeof input === "undefined") {
-      return [];
+    const result: ContentEncoding[] = [];
+    for (const part of input?.split(",") ?? []) {
+      const encoding = part.trim().toLowerCase();
+      if (!encoding || encoding === "identity") continue;
+      if (
+        encoding !== "gzip" &&
+        encoding !== "x-gzip" &&
+        encoding !== "br" &&
+        encoding !== "deflate" &&
+        encoding !== "compress"
+      ) {
+        throw new BindenError(415);
+      }
+      result.push(new ContentEncoding({ encoding }));
     }
-
-    const encodings = ["gzip", "x-gzip", "compress", "deflate", "br"];
-
-    return input
-      .split(",")
-      .map((e) => e.trim())
-      .filter((e): e is IEncodings => encodings.includes(e))
-      .map((encoding) => new ContentEncoding({ encoding }))
-      .reverse();
+    return result.reverse();
   }
 }
 
