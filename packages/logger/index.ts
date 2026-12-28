@@ -38,13 +38,13 @@ export class Logger {
   }
 
   public child(fields?: LogFields): Logger {
-    return !this.#writer
-      ? this
-      : new Logger({
+    return this.#writer
+      ? new Logger({
           level: this.#level,
           write: this.#writer,
           fields: { ...this.#fields, ...fields },
-        });
+        })
+      : this;
   }
 
   public fatal(message: string, fields?: LogFields): void {
@@ -85,7 +85,7 @@ export class Logger {
     env_name = this.ENV_VARIABLE_NAME,
   ): LogLevel | "silent" {
     const level = process.env[env_name]?.trim().toLowerCase();
-    return level && Object.hasOwn(priorities, level)
+    return typeof level === "string" && Object.hasOwn(priorities, level)
       ? (level as LogLevel | "silent")
       : "silent";
   }

@@ -1,4 +1,4 @@
-/* eslint-disable init-declarations, class-methods-use-this, @typescript-eslint/no-throw-literal */
+/* eslint-disable class-methods-use-this -- Middleware doubles implement the instance method run(). */
 import {
   deepStrictEqual,
   notStrictEqual,
@@ -13,17 +13,17 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import fetch from "node-fetch";
 
 import {
-  DefaultErrorCode,
   Binden,
   BindenError,
-  type IBindenErrorOptions,
-  Middleware,
-  type IMiddlewareParams,
   Context,
+  DefaultErrorCode,
+  type IBindenErrorOptions,
+  type IMiddlewareParams,
+  Middleware,
   Router,
-  ct_text,
-  ct_json,
   ct_html,
+  ct_json,
+  ct_text,
 } from "../index.js";
 import { close, listen } from "./server.js";
 
@@ -73,7 +73,9 @@ describe("Binden", () => {
   it(".createSecureServer()", async (t) => {
     const newApp = new Binden();
     const agent = new Agent({ rejectUnauthorized: false });
-    t.after(() => agent.destroy());
+    t.after(() => {
+      agent.destroy();
+    });
 
     const key = await readFile("./test/cert/key.pem", { encoding: "utf-8" });
     const cert = await readFile("./test/cert/cert.pem", { encoding: "utf-8" });
@@ -230,8 +232,8 @@ describe("Binden", () => {
       return context.text(context.url.pathname);
     });
 
-    for (let i = 0; i < 2; i++) {
-      const response = await fetch(url + "/old");
+    for (let i = 0; i < 2; i += 1) {
+      const response = await fetch(`${url}/old`);
       deepStrictEqual(response.status, 200);
       deepStrictEqual(await response.text(), "/new");
     }
@@ -329,6 +331,7 @@ describe("Binden", () => {
 
       class EM extends ErrorMiddleware {
         public run(): Promise<never> {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- Exercise a plain object without a status.
           throw { expose, message };
         }
       }
@@ -353,6 +356,7 @@ describe("Binden", () => {
 
       class EM extends ErrorMiddleware {
         public run(): Promise<never> {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- Exercise a non-string message.
           throw { expose, message };
         }
       }
@@ -481,8 +485,7 @@ describe("Binden", () => {
       let headersSent: boolean | undefined;
       let writableEnded: boolean | undefined;
       app.use(new WM(), ({ response }) => {
-        headersSent = response.headersSent;
-        writableEnded = response.writableEnded;
+        ({ headersSent, writableEnded } = response);
         throw new BindenError(401);
       });
 
@@ -517,7 +520,7 @@ describe("Binden", () => {
       }
       let writableEnded: boolean | undefined;
       app.use(new WM(), ({ response }) => {
-        writableEnded = response.writableEnded;
+        ({ writableEnded } = response);
         throw error;
       });
 

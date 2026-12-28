@@ -1,4 +1,4 @@
-import { Range, type IRange } from "./range.js";
+import { type IRange, Range } from "./range.js";
 
 export interface IContentRange extends IRange {
   readonly size: number | "*";

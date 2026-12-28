@@ -12,7 +12,7 @@ export const workspaces = [
 export const paths = workspaces.map((name) => `packages/${name}`);
 export const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 export const json = (path, value) =>
-  writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 export const git = (args, cwd) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 

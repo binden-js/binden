@@ -4,7 +4,7 @@ import {
   type IMiddlewareParams,
   Middleware,
 } from "binden";
-import { finished, type Readable } from "node:stream";
+import { type Readable, finished } from "node:stream";
 import busboy, { type BusboyConfig } from "busboy";
 
 export type IMultipartConfig = Omit<BusboyConfig, "headers">;
@@ -43,7 +43,7 @@ export class Multipart extends Middleware {
     const { log, request } = context;
     const { headers, method, content_type } = request;
 
-    /* eslint-disable @typescript-eslint/switch-exhaustiveness-check */
+    // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- Other methods can carry a body.
     switch (method) {
       case "GET":
       case "HEAD":
@@ -69,31 +69,41 @@ export class Multipart extends Middleware {
     const files = new Set<Readable>();
     const fd = new FormData();
     let parts = 0;
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const fail = (cause: Error): void =>
+    const { promise, resolve, reject }: PromiseWithResolvers<void> =
+      Promise.withResolvers();
+    const fail = (cause: Error): void => {
       reject(new BindenError(415, { cause }));
+    };
     const limit = (name: string): void => {
-      if (this.#throw_limits) fail(new Error(`Multipart exceeds ${name}`));
+      if (this.#throw_limits) {
+        fail(new Error(`Multipart exceeds ${name}`));
+      }
     };
     const stop = finished(request, (error) => {
-      if (error) fail(error);
+      if (error) {
+        fail(error);
+      }
     });
 
     bb.on("error", fail)
       .once("close", () => bb.off("error", fail))
       .once("finish", resolve)
       .on("field", (name, value, { valueTruncated }) => {
-        parts++;
-        if (valueTruncated) limit("fieldSize");
+        parts += 1;
+        if (valueTruncated) {
+          limit("fieldSize");
+        }
         fd.append(name, value);
       })
       .on("file", (name, stream, { mimeType: type, filename }) => {
         files.add(stream);
         stream.once("error", fail);
         // Busboy emits partsLimit only at the end of the extra part.
-        parts++;
-        if (this.#throw_limits && parts === this.#config.limits?.parts)
-          return limit("parts");
+        parts += 1;
+        if (this.#throw_limits && parts === this.#config.limits?.parts) {
+          limit("parts");
+          return;
+        }
 
         const chunks: Buffer[] = [];
         stream
@@ -102,11 +112,19 @@ export class Multipart extends Middleware {
             fd.append(name, new File(chunks, filename, { type }));
           })
           .on("data", (chunk: Buffer) => chunks.push(chunk))
-          .once("limit", () => limit("fileSize"));
+          .once("limit", () => {
+            limit("fileSize");
+          });
       })
-      .once("fieldsLimit", () => limit("fields"))
-      .once("filesLimit", () => limit("files"))
-      .once("partsLimit", () => limit("parts"));
+      .once("fieldsLimit", () => {
+        limit("fields");
+      })
+      .once("filesLimit", () => {
+        limit("files");
+      })
+      .once("partsLimit", () => {
+        limit("parts");
+      });
 
     try {
       request.pipe(bb);
@@ -116,7 +134,9 @@ export class Multipart extends Middleware {
       stop();
       request.unpipe(bb);
       bb.destroy();
-      for (const file of files) file.destroy();
+      for (const file of files) {
+        file.destroy();
+      }
     }
   }
 }

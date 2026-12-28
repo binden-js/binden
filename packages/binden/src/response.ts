@@ -1,6 +1,6 @@
-import { createReadStream, type Stats } from "node:fs";
+import { type Stats, createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { type IncomingMessage, ServerResponse, STATUS_CODES } from "node:http";
+import { type IncomingMessage, STATUS_CODES, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import ContentRange from "./headers/content-range.js";

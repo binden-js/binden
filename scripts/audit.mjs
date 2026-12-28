@@ -8,13 +8,16 @@ for (const [name, flags] of [
   ["runtime", ["--omit=dev"]],
   ["full", []],
 ]) {
+  // eslint-disable-next-line init-declarations -- Both exit codes supply a report.
   let body;
   try {
     body = npm(["audit", "--json", ...flags], {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    if (error.status !== 1 || typeof error.stdout !== "string") throw error;
+    if (error.status !== 1 || typeof error.stdout !== "string") {
+      throw error;
+    }
     body = error.stdout;
   }
   const report = JSON.parse(body);
@@ -25,6 +28,6 @@ for (const [name, flags] of [
   ) {
     throw new Error(`Invalid npm audit report: ${name}`);
   }
-  writeFileSync(join(dir, name + ".json"), body);
+  writeFileSync(join(dir, `${name}.json`), body);
   console.log(name, report.metadata.vulnerabilities);
 }

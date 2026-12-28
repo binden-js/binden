@@ -1,9 +1,9 @@
 import { deepEqual, equal } from "node:assert/strict";
 import { test } from "node:test";
 import defaultLogger, {
-  Logger,
   type LogFields,
   type LogLevel,
+  Logger,
 } from "../index.js";
 
 test("writes the level, message and merged fields with the current bindings", () => {
@@ -18,7 +18,7 @@ test("writes the level, message and merged fields with the current bindings", ()
   ];
   const logger = new Logger({
     level: "trace",
-    write(level, message, fields) {
+    write(level, message, fields): void {
       entries.push({ level, message, fields });
     },
   });
@@ -50,24 +50,31 @@ test("writes the level, message and merged fields with the current bindings", ()
 });
 
 test("reads the configured level and keeps loggers without a writer silent", (t) => {
-  const name = Logger.ENV_VARIABLE_NAME;
-  const previous = process.env[name];
+  equal(Logger.ENV_VARIABLE_NAME, "BINDEN_LOG_LEVEL");
+  const previous = process.env.BINDEN_LOG_LEVEL;
   t.after(() => {
-    if (previous === undefined) delete process.env[name];
-    else process.env[name] = previous;
+    if (previous === undefined) {
+      delete process.env.BINDEN_LOG_LEVEL;
+    } else {
+      process.env.BINDEN_LOG_LEVEL = previous;
+    }
   });
-  equal(name, "BINDEN_LOG_LEVEL");
-  process.env[name] = " WaRn ";
+  process.env.BINDEN_LOG_LEVEL = " WaRn ";
   equal(Logger.getLevel(), "warn");
   const entries: LogLevel[] = [];
-  const logger = new Logger({ write: (level) => void entries.push(level) });
+  const logger = new Logger({
+    write(level): void {
+      entries.push(level);
+    },
+  });
   logger.info("filtered");
   logger.child().warn("writes");
   logger.fatal("writes");
   deepEqual(entries, ["warn", "fatal"]);
 
-  process.env[name] = "constructor";
+  process.env.BINDEN_LOG_LEVEL = "constructor";
   equal(Logger.getLevel(), "silent");
   equal(defaultLogger.child(), defaultLogger);
+  // eslint-disable-next-line @typescript-eslint/no-confusing-void-expression -- Check the runtime return value.
   equal(defaultLogger.info("silent"), undefined);
 });

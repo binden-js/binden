@@ -1,8 +1,8 @@
-/* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepEqual, ok } from "node:assert/strict";
 import { once } from "node:events";
-import { request, type Server } from "node:http";
+import { IncomingMessage, type Server, request } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { Binden, Context } from "binden";
 import multipart, { Multipart } from "../index.js";
 
@@ -16,7 +16,7 @@ describe("Multipart", () => {
     server = app.createServer().listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    ok(address && typeof address !== "string");
+    ok(address !== null && typeof address !== "string");
     url = `http://127.0.0.1:${address.port}/`;
   });
 
@@ -26,17 +26,20 @@ describe("Multipart", () => {
     await closed;
   });
 
-  for (const [part, option] of [
+  const interruptedParts = [
     ["field", ""],
     ["file", '; filename="file.txt"'],
-  ] as const) {
+  ] as const;
+  interruptedParts.forEach(([part, option]) => {
     it(`settles an interrupted multipart ${part} upload and removes its listeners`, async () => {
-      const reading = Promise.withResolvers<void>();
+      const reading: PromiseWithResolvers<void> = Promise.withResolvers();
       const settled = Promise.withResolvers<Context>();
       let calls = 0;
       app.use(
         async (ct: Context) => {
-          ct.request.once("data", () => reading.resolve());
+          ct.request.once("data", () => {
+            reading.resolve();
+          });
           try {
             await new Multipart().run(ct);
           } finally {
@@ -44,28 +47,30 @@ describe("Multipart", () => {
           }
         },
         () => {
-          calls++;
+          calls += 1;
         },
       );
       const client = request(url, {
         method: "POST",
         headers: { "content-type": "multipart/form-data; boundary=x" },
       });
-      client.on("error", () => {});
+      client.on("error", () => {
+        // Destroying this client deliberately resets the connection.
+      });
       client.write(
         `--x\r\nContent-Disposition: form-data; name="part"${option}\r\n\r\npartial`,
       );
       await reading.promise;
       client.destroy();
       const ct = await settled.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await setImmediate();
       deepEqual(ct.request.body, undefined);
       deepEqual(calls, 0);
       for (const event of ["data", "end", "error", "close"]) {
         deepEqual(ct.request.listenerCount(event), 0, event);
       }
     });
-  }
+  });
 
   it("Skips when method is `GET`", async () => {
     const message = { success: true };
@@ -78,7 +83,7 @@ describe("Multipart", () => {
     app.use(new Multipart(), assert);
 
     const response = await fetch(url);
-    const data = (await response.json()) as unknown;
+    const data = await response.json();
     deepEqual(response.status, 200);
     deepEqual(data, message);
   });
@@ -123,7 +128,7 @@ describe("Multipart", () => {
                 ok(response.statusCode === 200);
                 resolve();
               } catch (error) {
-                reject(error as Error);
+                reject(error);
               }
             });
         })
@@ -221,7 +226,7 @@ describe("Multipart", () => {
     app.use(multipart(), assert);
 
     const response = await fetch(url, { method: "POST", body });
-    const data = (await response.json()) as unknown;
+    const data = await response.json();
     deepEqual(response.status, 200);
     deepEqual(data, msg);
   });
@@ -429,7 +434,7 @@ describe("Multipart", () => {
     deepEqual(response.status, 200);
   });
 
-  for (const [limit, value, status] of [
+  const fieldSizes = [
     [3, "ab", 200],
     [3, "abc", 200],
     [3, "abcd", 415],
@@ -441,7 +446,8 @@ describe("Multipart", () => {
     [3, "🙂", 415],
     [undefined, "a".repeat(1024 * 1024), 200],
     [undefined, "a".repeat(1024 * 1024 + 1), 415],
-  ] as const) {
+  ] as const;
+  fieldSizes.forEach(([limit, value, status]) => {
     it(`limits each field to ${limit ?? "the default"} bytes (received ${Buffer.byteLength(value)} bytes, ${value.slice(0, 2)})`, async () => {
       const limits = Object.freeze(
         limit === undefined ? {} : { fieldSize: limit },
@@ -455,9 +461,11 @@ describe("Multipart", () => {
       body.append("key", value);
       const result = await fetch(url, { method: "POST", body });
       deepEqual(result.status, status);
-      if (status === 200) deepEqual(await result.json(), ["", value]);
+      if (status === 200) {
+        deepEqual(await result.json(), ["", value]);
+      }
     });
-  }
+  });
 
   it("keeps Busboy byte truncation for a split UTF-8 field in soft mode", async () => {
     app.use(
@@ -471,20 +479,23 @@ describe("Multipart", () => {
       },
     );
     const body = new FormData();
-    for (const value of ["abc", "abcd", "аб", "🙂"]) body.append("key", value);
+    for (const value of ["abc", "abcd", "аб", "🙂"]) {
+      body.append("key", value);
+    }
     const result = await fetch(url, { method: "POST", body });
     deepEqual(result.status, 200);
     deepEqual(await result.json(), ["abc", "abc", "а�", "�"]);
   });
 
-  for (const limits of [
+  const invalidLimits = [
     { fieldSize: 1 },
     { fields: 1 },
     { fileSize: 1 },
     { files: 1 },
     { parts: 2 },
     {},
-  ]) {
+  ];
+  invalidLimits.forEach((limits) => {
     it(`never exposes partial data after ${Object.keys(limits)[0] ?? "malformed input"}`, async () => {
       let firstRequest: Context["request"] | undefined;
       let calls = 0;
@@ -494,7 +505,7 @@ describe("Multipart", () => {
         },
         multipart({ limits }),
         async (ct: Context) => {
-          calls++;
+          calls += 1;
           ok(ct.request.body instanceof FormData);
           await ct.json(ct.request.body.getAll("first"));
         },
@@ -525,9 +536,9 @@ describe("Multipart", () => {
       deepEqual(calls, 1);
       deepEqual(firstRequest.body, undefined);
     });
-  }
+  });
 
-  for (const [fileSize, value, throw_limits, status] of [
+  const fileSizes = [
     [3, "ab", true, 200],
     [3, "abc", true, 200],
     [3, "abcd", true, 415],
@@ -535,7 +546,8 @@ describe("Multipart", () => {
     [0, "a", true, 415],
     [3, "аб", false, 200],
     [0, "a", false, 200],
-  ] as const) {
+  ] as const;
+  fileSizes.forEach(([fileSize, value, throw_limits, status]) => {
     it(`limits files to ${fileSize} bytes (received ${Buffer.byteLength(value)}, strict=${throw_limits})`, async () => {
       app.use(
         new Multipart({
@@ -553,15 +565,17 @@ describe("Multipart", () => {
       body.append("file", new File([value], "sample.txt"));
       const result = await fetch(url, { method: "POST", body });
       deepEqual(result.status, status);
-      if (status === 200)
+      if (status === 200) {
         deepEqual(
           Buffer.from(await result.arrayBuffer()),
           Buffer.from(value).subarray(0, fileSize),
         );
+      }
     });
-  }
+  });
 
-  for (const parts of [0, 2]) {
+  const partLimits = [0, 2];
+  partLimits.forEach((parts) => {
     it(`rejects an unfinished extra file at parts=${parts}`, async () => {
       let firstRequest: Context["request"] | undefined;
       let calls = 0;
@@ -571,7 +585,7 @@ describe("Multipart", () => {
         },
         multipart({ limits: Object.freeze({ parts }) }),
         () => {
-          calls++;
+          calls += 1;
         },
       );
 
@@ -585,11 +599,14 @@ describe("Multipart", () => {
       const file =
         '--x\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nb';
       try {
-        const response = once(client, "response");
+        const response: Promise<unknown[]> = once(client, "response");
         // Leave the last file open. The parser must reject it before the next boundary.
-        if (parts) client.write(field + "\r\n" + file + "\r\n");
+        if (parts) {
+          client.write(`${field}\r\n${file}\r\n`);
+        }
         client.write(file);
         const [result] = await response;
+        ok(result instanceof IncomingMessage);
         deepEqual(result.statusCode, 415);
         result.resume();
         ok(firstRequest);
@@ -599,16 +616,17 @@ describe("Multipart", () => {
         client.destroy();
       }
     });
-  }
+  });
 
-  for (const [parts, extra, strict, status] of [
+  const partsCases = [
     [2, false, true, 200],
     [2, true, true, 415],
     [2, true, false, 200],
     [3, true, true, 200],
     [0, false, true, 415],
     [0, false, false, 200],
-  ] as const) {
+  ] as const;
+  partsCases.forEach(([parts, extra, strict, status]) => {
     it(`allows ${parts} parts (received ${extra ? 3 : 2}, strict=${strict})`, async () => {
       app.use(
         new Multipart({ config: { limits: { parts } }, throw_limits: strict }),
@@ -625,15 +643,18 @@ describe("Multipart", () => {
       const body = new FormData();
       body.append("field", "first");
       body.append("file", new File(["last"], "file.txt"));
-      if (extra) body.append("extra", "third");
+      if (extra) {
+        body.append("extra", "third");
+      }
       const result = await fetch(url, { method: "POST", body });
       deepEqual(result.status, status);
-      if (status === 200)
+      if (status === 200) {
         deepEqual(await result.json(), {
           field: parts ? "first" : null,
           file: parts ? "last" : null,
           extra: parts === 3 ? "third" : null,
         });
+      }
     });
-  }
+  });
 });

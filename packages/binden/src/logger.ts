@@ -8,7 +8,9 @@ export interface Logger {
   child(params?: Record<string, unknown>): Logger;
 }
 
-const noop = () => {};
+const noop = (): void => {
+  // Logging is optional.
+};
 
 export const dummyLogger: Logger = Object.freeze({
   fatal: noop,

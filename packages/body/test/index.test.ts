@@ -1,5 +1,4 @@
-/* eslint-disable init-declarations */
-import { deepEqual, ok, fail, throws } from "node:assert/strict";
+import { deepEqual, fail, ok, throws } from "node:assert/strict";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -7,7 +6,7 @@ import { promisify } from "node:util";
 import * as zlib from "node:zlib";
 import { Ajv as AJV, type JTDDataType } from "ajv/dist/jtd.js";
 import { Agent, errors, request } from "undici";
-import { Binden, Context, ct_text, ct_json, ct_form } from "binden";
+import { Binden, Context, ct_form, ct_json, ct_text } from "binden";
 
 import { BodyParser, type IParse } from "../index.js";
 
@@ -25,7 +24,7 @@ describe("BodyParser", () => {
     server = app.createServer().listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    ok(address && typeof address !== "string");
+    ok(address !== null && typeof address !== "string");
     url = `http://127.0.0.1:${address.port}/`;
   });
 
@@ -143,7 +142,7 @@ describe("BodyParser", () => {
     const bodies: unknown[] = [];
     app.use(
       new BodyParser({
-        parse(input) {
+        parse(input): ReturnType<typeof parse> {
           inputs.push(input);
           return parse(input);
         },

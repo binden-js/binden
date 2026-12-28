@@ -1,7 +1,7 @@
 import { deepStrictEqual, throws } from "node:assert";
 import { describe, it } from "node:test";
 
-import { Router, Middleware } from "../index.js";
+import { Middleware, Router } from "../index.js";
 
 class CustomMiddleware extends Middleware {
   public i = 0;
