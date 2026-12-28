@@ -1,9 +1,9 @@
 import { BindenError, type IBindenErrorOptions } from "./error.js";
-import { dummyLogger, type Logger } from "./logger.js";
+import { type Logger, dummyLogger } from "./logger.js";
 
 import type { Readable } from "node:stream";
 import type { BindenRequest } from "./request.js";
-import type { IHeadersValue, BindenResponse } from "./response.js";
+import type { BindenResponse, IHeadersValue } from "./response.js";
 
 export interface IBaseContext {
   readonly request: BindenRequest;

@@ -116,22 +116,20 @@ export class Cookie implements ICookie {
     for (const cookie of cookies) {
       const index = cookie.indexOf("=");
 
-      if (index === -1) {
-        continue;
-      }
+      if (index !== -1) {
+        const key = cookie.slice(0, index).trim();
+        const rawValue = cookie.slice(index + 1).trim();
 
-      const key = cookie.slice(0, index).trim();
-      const rawValue = cookie.slice(index + 1).trim();
+        const value =
+          rawValue.startsWith(`"`) && rawValue.endsWith(`"`)
+            ? rawValue.length > 2
+              ? rawValue.substring(1, rawValue.length - 1)
+              : ""
+            : rawValue;
 
-      const value =
-        rawValue.startsWith(`"`) && rawValue.endsWith(`"`)
-          ? rawValue.length > 2
-            ? rawValue.substring(1, rawValue.length - 1)
-            : ""
-          : rawValue;
-
-      if (key && value && !output.find((c) => c.key === key)) {
-        output.push(new Cookie({ key, value }));
+        if (key && value && !output.find((c) => c.key === key)) {
+          output.push(new Cookie({ key, value }));
+        }
       }
     }
 

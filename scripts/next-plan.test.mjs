@@ -24,16 +24,16 @@ const tags = (entries) =>
 const release = (version) => ({
   draft: false,
   prerelease: true,
-  tag_name: "v" + version,
+  tag_name: `v${version}`,
   assets: [
     {
       name: "CHANGELOG.md",
       state: "uploaded",
-      digest: "sha256:" + base + "f".repeat(24),
+      digest: `sha256:${base}${"f".repeat(24)}`,
     },
   ],
 });
-const completed = async (version) => release(version);
+const completed = (version) => Promise.resolve(release(version));
 
 test("next allocates rc.0, increments a completed RC, and reuses the same tag on retry", async () => {
   deepEqual(
@@ -96,7 +96,7 @@ test("next blocks missing and incomplete predecessors, conflicting tags and stal
     { ...release("4.0.0-rc.0"), assets: [] },
   ]) {
     await rejects(
-      planNext({ ...input, getRelease: async () => record }),
+      planNext({ ...input, getRelease: () => Promise.resolve(record) }),
       /Finish v4/u,
     );
   }
@@ -225,8 +225,8 @@ test("publish credentials are confined to the next push workflow", () => {
 });
 
 const prEnv = { GITHUB_EVENT_NAME: "pull_request" };
-const pr = (ref, sha) => ({
-  pull_request: { base: { ref, sha }, head: { sha: head } },
+const pr = (branch, sha) => ({
+  pull_request: { base: { ref: branch, sha }, head: { sha: head } },
 });
 
 test("stacked PRs reject missing and moved parent branches before checking ancestry", () => {
@@ -250,8 +250,9 @@ test("stacked PRs must include both remote tips", () => {
       { next: first, parent: base },
       (sha, commit) => {
         equal(commit, head);
-        if (sha === missing)
+        if (sha === missing) {
           throw Object.assign(new Error("not an ancestor"), { status: 1 });
+        }
       },
     );
   throws(() => rehearse(base), /feature\/example.*not an ancestor/u);
@@ -277,7 +278,9 @@ test("direct and stacked PRs rehearse against the current completed next RC", as
   const direct = pr("next", first);
   const stacked = pr("feature/example", base);
   const rehearse = (event, next, checkout = head) =>
-    rehearsalBase(prEnv, event, checkout, { next, parent: base }, () => {});
+    rehearsalBase(prEnv, event, checkout, { next, parent: base }, () => {
+      // Both tips are ancestors of the checkout.
+    });
   const expected = { onPush: false, previousSha: first };
   equal(isNextPR({}, undefined), false);
   equal(isNextPR({ GITHUB_EVENT_NAME: "push" }, stacked), false);

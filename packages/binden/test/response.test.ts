@@ -1,24 +1,23 @@
-/* eslint-disable init-declarations */
-import { deepStrictEqual, ok, throws, rejects } from "node:assert";
+import { deepStrictEqual, ok, rejects, throws } from "node:assert";
 import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
-import { writeFile, rm, mkdtemp, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import fastJSON from "fast-json-stringify";
-import fetch, { type RequestInit } from "node-fetch";
+import fetch, { type RequestInit, type Response } from "node-fetch";
 
 import {
-  BindenResponse,
   BindenRequest,
+  BindenResponse,
   Cookie,
-  ct_json,
-  ct_text,
   ct_form,
   ct_html,
+  ct_json,
+  ct_text,
 } from "../index.js";
 import { close, listen } from "./server.js";
 
@@ -48,7 +47,9 @@ describe("BindenResponse", () => {
     try {
       await close(server);
     } finally {
-      if (dirPath) await rm(dirPath, { recursive: true, force: true });
+      if (dirPath) {
+        await rm(dirPath, { recursive: true, force: true });
+      }
     }
   });
 
@@ -380,7 +381,10 @@ describe("BindenResponse", () => {
     deepStrictEqual(data, msg);
   });
 
-  async function fetchFile(options: RequestInit, stats?: Stats) {
+  async function fetchFile(
+    options: RequestInit,
+    stats?: Stats,
+  ): Promise<Response> {
     const sent = new Promise<void>((resolve, reject) => {
       server.once("request", (_request, response) => {
         response.sendFile(filePath, stats).then(resolve, reject);

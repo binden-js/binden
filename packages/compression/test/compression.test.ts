@@ -1,4 +1,3 @@
-/* eslint-disable init-declarations, @typescript-eslint/no-floating-promises, sort-imports */
 import { deepStrictEqual, ok } from "node:assert";
 import { once } from "node:events";
 import type { Server } from "node:http";
@@ -41,7 +40,7 @@ describe("Compression", () => {
     server = app.createServer().listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    ok(address && typeof address !== "string");
+    ok(address !== null && typeof address !== "string");
     url = new URL(`http://127.0.0.1:${address.port}`);
   });
 

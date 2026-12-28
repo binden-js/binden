@@ -13,8 +13,8 @@ const archives = [
   "@binden/multipart",
 ].map((name, index) => ({
   name,
-  filename: name.replace(/^@/u, "").replace("/", "-") + ".tgz",
-  integrity: "sha512-fixture-" + index,
+  filename: `${name.replace(/^@/u, "").replace("/", "-")}.tgz`,
+  integrity: `sha512-fixture-${index}`,
 }));
 
 function fixture(readPublished) {
@@ -55,17 +55,19 @@ function fixture(readPublished) {
           ]);
           writes.push(archive.name);
         },
-        async fetchRegistry(url, { signal }) {
+        fetchRegistry(url, { signal }) {
           equal(url.origin, "http://127.0.0.1");
           const name = decodeURIComponent(url.pathname.slice(1));
           reads.push({ name, time });
-          if (!writes.length) return packument(name);
+          if (!writes.length) {
+            return packument(name);
+          }
           equal(writes.length, archives.length);
           const archive = archives.find((item) => item.name === name);
           return readPublished(archive, time, signal);
         },
         now: () => time,
-        async sleep(delay) {
+        sleep(delay) {
           waits.push(delay);
           time += delay;
         },
@@ -91,15 +93,27 @@ function packument(name, integrity, next = previous) {
 }
 
 test("confirmation waits for a delayed npm version and tag without republishing", async () => {
-  const delayed = archives[0];
+  const [delayed] = archives;
   const { publish, reads, writes, waits, beforePublishCalls } = fixture(
     ({ name, integrity }, time) => {
-      if (name !== delayed.name) return packument(name, integrity, version);
-      if (time === 0) return new Response(null, { status: 429 });
-      if (time === 5_000) return new Response(null, { status: 503 });
-      if (time === 10_000) throw new TypeError("fetch failed");
-      if (time < 115_000) return packument(name);
-      if (time === 115_000) return packument(name, integrity);
+      if (name !== delayed.name) {
+        return packument(name, integrity, version);
+      }
+      if (time === 0) {
+        return new Response(null, { status: 429 });
+      }
+      if (time === 5_000) {
+        return new Response(null, { status: 503 });
+      }
+      if (time === 10_000) {
+        throw new TypeError("fetch failed");
+      }
+      if (time < 115_000) {
+        return packument(name);
+      }
+      if (time === 115_000) {
+        return packument(name, integrity);
+      }
       return packument(name, integrity, version);
     },
   );
@@ -133,11 +147,9 @@ test("the shared confirmation deadline reports all pending packages", async () =
       : packument(name, integrity, version),
   );
 
+  const missing = pending.map((name) => `${name}@${version}`).join(", ");
   await rejects(publish(), {
-    message:
-      "Registry has not confirmed " +
-      pending.map((name) => name + "@" + version).join(", ") +
-      " within 5 minutes",
+    message: `Registry has not confirmed ${missing} within 5 minutes`,
   });
   deepEqual(
     writes,
@@ -188,8 +200,12 @@ test("registry timeouts retry and the final read uses the remaining budget", asy
     return delay === 5_000 ? AbortSignal.abort(reason) : nativeTimeout(delay);
   });
   const { publish, waits } = fixture(({ name, integrity }, time, signal) => {
-    if (name !== archives[0].name) return packument(name, integrity, version);
-    if (time === 295_000) signal.throwIfAborted();
+    if (name !== archives[0].name) {
+      return packument(name, integrity, version);
+    }
+    if (time === 295_000) {
+      signal.throwIfAborted();
+    }
     return packument(name);
   });
 

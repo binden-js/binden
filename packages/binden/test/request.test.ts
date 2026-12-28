@@ -1,16 +1,15 @@
-/* eslint-disable init-declarations */
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { type Server, createServer } from "node:http";
-import { stringify, parse } from "node:querystring";
+import { parse, stringify } from "node:querystring";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import fetch from "node-fetch";
 
 import {
-  Range,
   BindenRequest,
-  Forwarded,
   Cookie,
+  Forwarded,
   IfModifiedSince,
+  Range,
 } from "../index.js";
 import { close, listen } from "./server.js";
 

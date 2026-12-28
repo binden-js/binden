@@ -1,5 +1,4 @@
-/* eslint-disable init-declarations, @typescript-eslint/no-loop-func */
-import { ok, deepStrictEqual, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { type Server, createServer } from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import fastJSON from "fast-json-stringify";
@@ -7,10 +6,10 @@ import fetch from "node-fetch";
 import sinon from "sinon";
 
 import {
-  Context,
   BindenError,
   BindenRequest,
   BindenResponse,
+  Context,
 } from "../index.js";
 import { close, listen } from "./server.js";
 
@@ -124,7 +123,7 @@ describe("Context", () => {
     ["text", "Hello World!"],
   ] as const;
 
-  for (const [method, args] of params) {
+  params.forEach(([method, args]) => {
     it(`.${method}()`, async () => {
       const serverPromise = new Promise<void>((resolve, reject) => {
         server.once("request", (request, response) => {
@@ -176,7 +175,7 @@ describe("Context", () => {
       await fetch(url);
       await serverPromise;
     });
-  }
+  });
 
   it(".json() (with a custom `stringify`)", async () => {
     const json = { currency: "💶", value: 120 };

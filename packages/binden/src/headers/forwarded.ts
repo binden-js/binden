@@ -89,7 +89,7 @@ export class Forwarded implements IForwarded {
             : ""
           : v,
       ])
-      .filter(([k, v]) => k && v && props.includes(k));
+      .filter(([k, v]) => v.length > 0 && props.includes(k));
 
     return directives.length
       ? directives.reduce<IForwarded>((a, [k, v]) => ({ ...a, [k]: v }), {

@@ -27,24 +27,27 @@ for (const [index, path] of paths.entries()) {
     const found = {};
     for (const entry of ["index.ts", "LICENSE", "src", "test", "fixtures"]) {
       if (
-        !Object.keys(files).some(
-          (name) => name === entry || name.startsWith(entry + "/"),
+        Object.keys(files).some(
+          (name) => name === entry || name.startsWith(`${entry}/`),
         )
       ) {
-        if (readdirSync(path).includes(entry))
-          throw new Error(`Unexpected ${path}/${entry}`);
-        continue;
+        walk(entry);
+      } else if (readdirSync(path).includes(entry)) {
+        throw new Error(`Unexpected ${path}/${entry}`);
       }
-      walk(entry);
     }
     function walk(relative) {
       const location = join(path, relative);
       const stat = lstatSync(location);
       if (stat.isDirectory()) {
-        for (const entry of readdirSync(location)) walk(relative + "/" + entry);
+        for (const entry of readdirSync(location)) {
+          walk(`${relative}/${entry}`);
+        }
         return;
       }
-      if (!stat.isFile()) throw new Error(`Unexpected file type: ${location}`);
+      if (!stat.isFile()) {
+        throw new Error(`Unexpected file type: ${location}`);
+      }
       const contents = readFileSync(location);
       found[relative] = [
         stat.mode & 0o111 ? "100755" : "100644",
@@ -59,8 +62,10 @@ for (const [index, path] of paths.entries()) {
       ...Object.keys(found),
     ])) {
       // The migration snapshot retains the original AGPL license blobs.
-      if (file === "LICENSE" && licenseChanged) continue;
-      if (String(files[file]) !== String(found[file])) {
+      if (
+        !(file === "LICENSE" && licenseChanged) &&
+        String(files[file]) !== String(found[file])
+      ) {
         throw new Error(`Upstream mismatch: ${path}/${file}`);
       }
     }

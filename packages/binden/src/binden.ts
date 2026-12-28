@@ -4,10 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 
 import { Context } from "./context.js";
 import { BindenError } from "./error.js";
-import { dummyLogger, type Logger } from "./logger.js";
-import { Middleware, type IMiddleware } from "./middleware.js";
+import { type Logger, dummyLogger } from "./logger.js";
+import { type IMiddleware, Middleware } from "./middleware.js";
 import { BindenRequest } from "./request.js";
-import { BindenResponse, ct_text, ct_json } from "./response.js";
+import { BindenResponse, ct_json, ct_text } from "./response.js";
 import { Router } from "./router.js";
 
 type IUseOptions = IStackItem | RegExp | string | null | undefined;
@@ -19,6 +19,7 @@ export const DefaultErrorCode = 500;
 
 export interface IBindenOptions {
   auto_head?: boolean;
+  // eslint-disable-next-line @typescript-eslint/method-signature-style -- Keep strict parameter checking for this callback.
   error_handler?: (context: Context, error: unknown) => void;
   logger?: Logger;
 }

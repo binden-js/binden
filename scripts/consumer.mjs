@@ -64,12 +64,12 @@ function checkConsumer(packages, example, strategy = "hoisted") {
     for (const { name } of packages) {
       const dir = join(cwd, "node_modules", name);
       const manifest = read(join(dir, "package.json"));
-      assert.equal(manifest.version, version, name + " version");
-      assert.equal(manifest.license, "MIT", name + " license identifier");
+      assert.equal(manifest.version, version, `${name} version`);
+      assert.equal(manifest.license, "MIT", `${name} license identifier`);
       assert.equal(
         readFileSync(join(dir, "LICENSE"), "utf8"),
         license,
-        name + " license text",
+        `${name} license text`,
       );
     }
     writeFileSync(join(cwd, "consumer.mts"), example);

@@ -30,10 +30,16 @@ Use Node 24.24.0 and npm 11.21.3 to match the release environment.
 
 ```sh
 npm ci --strict-peer-deps
+npm run lint
 npm run build
 npm test
 npm run test:tooling
 ```
+
+`npm run lint` checks the workspace manifests and runs ESLint on the source
+files, tests, scripts and root configuration files. The shared
+[`eslint.config.js`](./eslint.config.js) requires braces around conditions
+and loops, including single statements.
 
 All five workspaces share the root TypeScript compiler and
 [`tsconfig.base.json`](./tsconfig.base.json). Each workspace sets its own

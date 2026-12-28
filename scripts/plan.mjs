@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve, join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import semanticRelease from "semantic-release";
 import { git, json, read } from "./common.mjs";
@@ -9,9 +9,12 @@ import { isNextPR, writeNextPlan } from "./next-plan.mjs";
 const event =
   process.env.GITHUB_EVENT_NAME === "pull_request"
     ? read(process.env.GITHUB_EVENT_PATH)
-    : undefined;
-if (isNextPR(process.env, event)) await writeNextPlan(event);
-else await writeStablePlan();
+    : null;
+if (isNextPR(process.env, event)) {
+  await writeNextPlan(event);
+} else {
+  await writeStablePlan();
+}
 
 async function writeStablePlan() {
   const output = resolve(process.argv[2] ?? "release-plan.json");

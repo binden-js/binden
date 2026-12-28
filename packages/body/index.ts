@@ -1,13 +1,13 @@
 import { finished } from "node:stream";
-import { createInflate, createGunzip, createBrotliDecompress } from "node:zlib";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import {
   BindenError,
-  Middleware,
-  type IMiddlewareParams,
   type Context,
-  ct_text,
-  ct_json,
+  type IMiddlewareParams,
+  Middleware,
   ct_form,
+  ct_json,
+  ct_text,
 } from "binden";
 
 import type { Duplex, Readable } from "stream";
