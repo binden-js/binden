@@ -1,6 +1,11 @@
 import { createReadStream, type Stats } from "node:fs";
 import { stat } from "node:fs/promises";
-import { type IncomingMessage, ServerResponse, STATUS_CODES } from "node:http";
+import {
+  type IncomingMessage,
+  ServerResponse,
+  STATUS_CODES,
+  validateHeaderValue,
+} from "node:http";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import ContentRange from "./headers/content-range.js";
@@ -59,17 +64,34 @@ export class BindenResponse<
     if (this.writableEnded) {
       return Promise.resolve();
     } else if (!this.headersSent && this.cookies.size) {
-      const setCookie = this.getHeader("Set-Cookie");
-      const values = [...this.cookies].map((c) => c.toString());
+      const existing = this.getHeader("Set-Cookie");
+      const values =
+        existing === undefined
+          ? []
+          : Array.isArray(existing)
+            ? [...existing]
+            : [String(existing)];
+      let failure: Error | undefined;
 
-      this.setHeader(
-        "Set-Cookie",
-        typeof setCookie === "undefined"
-          ? values
-          : Array.isArray(setCookie)
-            ? [...setCookie, ...values]
-            : [`${setCookie}`, ...values],
-      );
+      for (const cookie of this.cookies) {
+        try {
+          const value = cookie.toString();
+          validateHeaderValue("Set-Cookie", value);
+          values.push(value);
+        } catch (cause) {
+          failure ??=
+            cause instanceof Error
+              ? cause
+              : new TypeError("Invalid cookie", { cause });
+        }
+      }
+
+      if (values.length) this.setHeader("Set-Cookie", values);
+      if (failure) {
+        // Valid cookies are already in the header if the response is retried.
+        this.cookies.clear();
+        throw failure;
+      }
     }
 
     if (typeof data === "undefined" || data === "") {
