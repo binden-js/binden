@@ -86,7 +86,9 @@ export class BindenResponse<
         }
       }
 
-      if (values.length) this.setHeader("Set-Cookie", values);
+      if (values.length) {
+        this.setHeader("Set-Cookie", values);
+      }
       if (failure) {
         // Valid cookies are already in the header if the response is retried.
         this.cookies.clear();
