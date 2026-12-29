@@ -18,6 +18,22 @@ export type IStack = [IStackItem[], RegExp | string | null];
 
 export const DefaultErrorCode = 500;
 
+export const headersToRemoveOnError = Object.freeze([
+  "Content-Encoding",
+  "Content-Range",
+  "Transfer-Encoding",
+  "Trailer",
+  "Content-Type",
+  "ETag",
+  "Last-Modified",
+  "Accept-Ranges",
+  "Content-Disposition",
+  "Content-Location",
+  "Digest",
+  "Content-Digest",
+  "Repr-Digest",
+] as const);
+
 export interface IBindenOptions {
   auto_head?: boolean;
   error_handler?: ErrorHandler;
@@ -308,21 +324,7 @@ export class Binden {
     if (!response.headersSent) {
       try {
         // The failed handler may have prepared a different representation.
-        for (const header of [
-          "Content-Encoding",
-          "Content-Range",
-          "Transfer-Encoding",
-          "Trailer",
-          "Content-Type",
-          "ETag",
-          "Last-Modified",
-          "Accept-Ranges",
-          "Content-Disposition",
-          "Content-Location",
-          "Digest",
-          "Content-Digest",
-          "Repr-Digest",
-        ]) {
+        for (const header of headersToRemoveOnError) {
           response.removeHeader(header);
         }
         response.addTrailers({});

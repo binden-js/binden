@@ -4,7 +4,24 @@ import { Agent, type Server } from "node:http";
 import { type TestContext, it } from "node:test";
 import fetch from "node-fetch";
 import { Binden, Cookie } from "../index.js";
+import { headersToRemoveOnError } from "../src/binden.js";
 import { close, listen } from "./server.js";
+
+const staleHeaders: Record<(typeof headersToRemoveOnError)[number], string> = {
+  "Content-Encoding": "gzip",
+  "Content-Range": "bytes 0-99/200",
+  "Transfer-Encoding": "chunked",
+  Trailer: "Digest",
+  "Content-Type": "text/html",
+  ETag: '"old"',
+  "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
+  "Accept-Ranges": "bytes",
+  "Content-Disposition": "attachment",
+  "Content-Location": "/old",
+  Digest: "old",
+  "Content-Digest": "old",
+  "Repr-Digest": "old",
+};
 
 async function serve(
   t: TestContext,
@@ -31,13 +48,8 @@ for (const failure of ["throw", "reject"]) {
         response.statusMessage = "private reason";
         response.strictContentLength = true;
         response.set({
+          ...staleHeaders,
           "Content-Length": "100",
-          "Content-Encoding": "gzip",
-          "Content-Type": "text/html",
-          "Content-Range": "bytes 0-99/200",
-          "Transfer-Encoding": "chunked",
-          Trailer: "Digest",
-          ETag: '"old"',
           "Set-Cookie": ["a=1", "b=2"],
           "Access-Control-Allow-Origin": "*",
           Vary: "Origin",
@@ -58,15 +70,8 @@ for (const failure of ["throw", "reject"]) {
     strictEqual(response.statusText, "Internal Server Error");
     strictEqual(await response.text(), "");
     strictEqual(response.headers.get("content-length"), "0");
-    for (const key of [
-      "content-encoding",
-      "content-type",
-      "content-range",
-      "transfer-encoding",
-      "trailer",
-      "etag",
-    ]) {
-      strictEqual(response.headers.get(key), null);
+    for (const header of headersToRemoveOnError) {
+      strictEqual(response.headers.get(header), null, header);
     }
     deepStrictEqual(response.headers.raw()["set-cookie"], ["a=1", "b=2"]);
     strictEqual(response.headers.get("access-control-allow-origin"), "*");
