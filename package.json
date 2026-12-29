@@ -25,7 +25,12 @@
     "release:check": "node scripts/check.mjs",
     "release:rehearse": "node --test scripts/rehearsal.test.mjs",
     "audit:report": "node scripts/audit.mjs",
-    "consumer:check": "node scripts/consumer.mjs"
+    "consumer:check": "node scripts/consumer.mjs",
+    "benchmark:install": "npm ci --prefix benchmarks --ignore-scripts --strict-peer-deps --no-audit --no-fund",
+    "benchmark": "node benchmarks/src/cli.mjs",
+    "benchmark:micro": "node benchmarks/src/cli.mjs --micro",
+    "benchmark:frameworks": "node benchmarks/src/cli.mjs --frameworks",
+    "benchmark:test": "npm test --prefix benchmarks"
   },
   "devDependencies": {
     "@commitlint/cli": "21.2.3",
