@@ -4,29 +4,46 @@ import { isDeepStrictEqual } from "node:util";
 
 import { Context } from "./context.js";
 import { BindenError } from "./error.js";
-import { dummyLogger, type Logger } from "./logger.js";
-import { Middleware, type IMiddleware } from "./middleware.js";
+import { type Logger, dummyLogger } from "./logger.js";
+import { type IMiddleware, Middleware } from "./middleware.js";
 import { BindenRequest } from "./request.js";
-import { BindenResponse, ct_text, ct_json } from "./response.js";
+import { BindenResponse, ct_json, ct_text } from "./response.js";
 import { Router } from "./router.js";
 
 type IUseOptions = IStackItem | RegExp | string | null | undefined;
+type ErrorHandler = (context: Context, error: unknown) => void | Promise<void>;
 
 export type IStackItem = IMiddleware | Router;
 export type IStack = [IStackItem[], RegExp | string | null];
 
 export const DefaultErrorCode = 500;
 
+export const headersToRemoveOnError = Object.freeze([
+  "Content-Encoding",
+  "Content-Range",
+  "Transfer-Encoding",
+  "Trailer",
+  "Content-Type",
+  "ETag",
+  "Last-Modified",
+  "Accept-Ranges",
+  "Content-Disposition",
+  "Content-Location",
+  "Digest",
+  "Content-Digest",
+  "Repr-Digest",
+] as const);
+
 export interface IBindenOptions {
   auto_head?: boolean;
-  error_handler?: (context: Context, error: unknown) => void;
+  error_handler?: ErrorHandler;
   logger?: Logger;
 }
 
 export class Binden {
   readonly #stack: IStack[];
   readonly #auto_head: boolean;
-  readonly #error_handler: ((context: Context, error: unknown) => void) | null;
+  readonly #error_handler: ErrorHandler | null;
   readonly #logger: Logger;
 
   public constructor({
@@ -179,8 +196,20 @@ export class Binden {
     response: BindenResponse<BindenRequest>,
   ): void {
     const context = new Context({ request, response, log: this.#logger });
-    this.#handle(context).catch((error: unknown) => {
-      this.#errorHandler(context, error);
+    this.#handle(context).catch(async (error: unknown) => {
+      try {
+        if (this.#error_handler) {
+          context.log.trace("Passing error to the provided `error_handler`", {
+            context,
+            error,
+          });
+          await this.#error_handler(context, error);
+        } else {
+          Binden.#defaultErrorHandler(context, error);
+        }
+      } catch {
+        Binden.#fallback(context.response);
+      }
     });
   }
 
@@ -233,20 +262,14 @@ export class Binden {
     throw new BindenError(404);
   }
 
-  /** Default error hanlder (uses the provided `error_handler`, if any) */
-  #errorHandler(context: Context, error: unknown): void {
-    const { response, request, log } = context;
+  static #defaultErrorHandler(context: Context, error: unknown): void {
+    const { response, log } = context;
+    if (response.writableEnded || response.destroyed) {
+      return;
+    }
     const base = { context, error };
-    if (this.#error_handler) {
-      log.trace("Passing error to the provided `error_handler`", base);
-
-      this.#error_handler(context, error);
-    } else if (response.writableEnded) {
-      log.debug("`.end()` has been called. Destroying the socket", base);
-
-      request.destroy();
-    } else if (response.headersSent) {
-      log.debug("Headers has been sent. Ending the response", base);
+    if (response.headersSent) {
+      log.debug("Headers have been sent. Ending the response", base);
 
       response.end();
     } else {
@@ -292,6 +315,29 @@ export class Binden {
 
       response.end(message);
     }
+  }
+
+  static #fallback(response: BindenResponse): void {
+    if (response.writableEnded || response.destroyed) {
+      return;
+    }
+    if (!response.headersSent) {
+      try {
+        // The failed handler may have prepared a different representation.
+        for (const header of headersToRemoveOnError) {
+          response.removeHeader(header);
+        }
+        response.addTrailers({});
+        response.writeHead(DefaultErrorCode, STATUS_CODES[DefaultErrorCode], {
+          "Content-Length": 0,
+        });
+        response.end();
+        return;
+      } catch {
+        // Do not re-enter the failed error handler.
+      }
+    }
+    response.destroy();
   }
 
   static async #runMiddleware(
