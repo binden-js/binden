@@ -1,9 +1,9 @@
-import { createReadStream, type Stats } from "node:fs";
+import { type Stats, createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import {
   type IncomingMessage,
-  ServerResponse,
   STATUS_CODES,
+  ServerResponse,
   validateHeaderValue,
 } from "node:http";
 import { Readable } from "node:stream";
@@ -66,12 +66,12 @@ export class BindenResponse<
     } else if (!this.headersSent && this.cookies.size) {
       const existing = this.getHeader("Set-Cookie");
       const values =
-        existing === undefined
+        typeof existing === "undefined"
           ? []
           : Array.isArray(existing)
             ? [...existing]
             : [String(existing)];
-      let failure: Error | undefined;
+      let failure: Error | null = null;
 
       for (const cookie of this.cookies) {
         try {

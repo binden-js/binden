@@ -18,8 +18,8 @@ const url = await listen(server);
 try {
   const response = await fetch(url);
   const body = await response.text();
-  const next = await fetch(url + "/health");
-  console.log(
+  const next = await fetch(`${url}/health`);
+  process.stdout.write(
     JSON.stringify({
       status: response.status,
       body,
