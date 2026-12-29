@@ -55,6 +55,23 @@ const app = new Binden().use("/path", middleware).use("/path2", router);
 const secureServer = app.createSecureServer({ key, cert });
 ```
 
+### Error handling
+
+Pass `error_handler` to `new Binden()` to handle middleware errors.
+The handler receives `(context: Context, error: unknown)` and must return
+`void | Promise<void>`. Return or await asynchronous work so Binden can
+handle a rejection.
+
+TypeScript 6.0.3 reports TS2322 for `ct => ct.response.end()` and its
+`async` equivalent because they return the response. Use a block body
+like `ct => { ct.response.end(); }`. A handler like `ct => ct.text("Error")`
+already returns `Promise<void>`.
+
+If the custom or default handler fails before sending headers, Binden sends
+an empty 500 and keeps compatible headers, including existing `Set-Cookie`
+values. Binden closes a partially written response. Once `end()` has been
+called, Node.js finishes sending the response. Binden never retries the handler.
+
 ### Logging
 
 This branch adds the `logger` option. Binden is silent by default.
