@@ -1,6 +1,7 @@
 /* eslint-disable init-declarations */
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { type Server, createServer } from "node:http";
+import { Socket } from "node:net";
 import { stringify, parse } from "node:querystring";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import fetch from "node-fetch";
@@ -8,6 +9,7 @@ import fetch from "node-fetch";
 import {
   Range,
   BindenRequest,
+  ContentType,
   Forwarded,
   Cookie,
   IfModifiedSince,
@@ -125,6 +127,37 @@ describe("BindenRequest", () => {
       headers: { "Content-Type": "multipart/form-data; boundary=something" },
     });
     await serverPromise;
+  });
+
+  it("caches content_type only while the raw header is unchanged", (t) => {
+    const socket = new Socket();
+    t.after(() => {
+      socket.destroy();
+    });
+    const request = new BindenRequest(socket);
+    const parsed = t.mock.method(ContentType, "fromString");
+    const headers = request.headers;
+    const read = () => request.content_type;
+    strictEqual(read(), null);
+
+    headers["content-type"] = "multipart/form-data; boundary=x";
+    const first = read();
+    strictEqual(first?.boundary, "x");
+    const calls = parsed.mock.callCount();
+    strictEqual(read(), first);
+    strictEqual(parsed.mock.callCount(), calls);
+
+    headers["content-type"] = "multipart/form-data; boundary=y";
+    strictEqual(read()?.boundary, "y");
+    headers["content-type"] = "multipart/form-data";
+    strictEqual(read(), null);
+    strictEqual(read(), null);
+    strictEqual(parsed.mock.callCount(), calls + 2);
+
+    headers["content-type"] = "text/plain";
+    strictEqual(read()?.type, "text/plain");
+    delete headers["content-type"];
+    strictEqual(read(), null);
   });
 
   it(".id", async () => {

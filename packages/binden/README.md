@@ -573,8 +573,18 @@ response.setHeader("Content-Range", cr.toString());
 
 - [Content-Type](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Type)
 
+The `ContentType` constructor trims surrounding whitespace and lowercases the
+media type. It preserves the case of a supplied `charset` or `boundary`.
+Multipart boundaries must match the delimiters in the body exactly.
+
 ```typescript
 import { ContentType } from "binden";
+
+const upload = new ContentType({
+  type: "Multipart/Form-Data",
+  boundary: "FoO",
+});
+upload.toString(); // "multipart/form-data; boundary=FoO"
 
 const type = ContentType.fromString(request.headers["content-type"]);
 // or using BindenRequest

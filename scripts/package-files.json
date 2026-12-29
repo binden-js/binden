@@ -71,6 +71,12 @@
     "README.md",
     "dist/index.d.ts",
     "dist/index.js",
+    "dist/src/headers.d.ts",
+    "dist/src/headers.js",
+    "dist/src/limits.d.ts",
+    "dist/src/limits.js",
+    "dist/src/parser.d.ts",
+    "dist/src/parser.js",
     "package.json"
   ]
 }

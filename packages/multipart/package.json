@@ -30,16 +30,11 @@
   "keywords": [
     "multipart",
     "formdata",
-    "binden",
-    "busboy"
+    "binden"
   ],
   "author": "Sergey Bakulin <sergey.bakulin.github@gmail.com>",
   "license": "MIT",
-  "dependencies": {
-    "busboy": "^1.6.0"
-  },
   "peerDependencies": {
-    "@types/busboy": "^1.5.4",
     "binden": "^4.0.0"
   },
   "devDependencies": {

@@ -20,6 +20,7 @@ export class BindenRequest extends IncomingMessage {
   #body?: unknown;
   #content_encoding?: readonly ContentEncoding[];
   #content_type?: ContentType | null;
+  #content_type_header: string | undefined;
   #cookies?: readonly Cookie[];
   #forwarded?: readonly Forwarded[];
   #id?: string;
@@ -65,8 +66,13 @@ export class BindenRequest extends IncomingMessage {
   }
 
   public get content_type(): ContentType | null {
-    if (typeof this.#content_type === "undefined") {
-      this.#content_type = ContentType.fromString(this.headers["content-type"]);
+    const header = this.headers["content-type"];
+    if (
+      this.#content_type === undefined ||
+      this.#content_type_header !== header
+    ) {
+      this.#content_type = ContentType.fromString(header);
+      this.#content_type_header = header;
     }
     return this.#content_type;
   }

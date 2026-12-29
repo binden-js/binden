@@ -1,125 +1,131 @@
+import { finished } from "node:stream";
 import {
   BindenError,
   type Context,
   type IMiddlewareParams,
   Middleware,
 } from "binden";
-import { finished, type Readable } from "node:stream";
-import busboy, { type BusboyConfig } from "busboy";
+import {
+  resolveLimits,
+  type IMultipartLimits,
+  type Limits,
+} from "./src/limits.js";
+import { MultipartParser } from "./src/parser.js";
 
-export type IMultipartConfig = Omit<BusboyConfig, "headers">;
+export type { IMultipartLimits } from "./src/limits.js";
 
 export interface IMultipartOptions extends IMiddlewareParams {
-  config?: IMultipartConfig;
-  throw_limits?: boolean;
+  limits?: IMultipartLimits;
+}
+
+const multipartType = /^\s*multipart\/form-data\s*(?:;|$)/iu;
+
+function hasReader(request: Context["request"]): boolean {
+  return request.readableDidRead || request.listenerCount("readable") > 0;
+}
+
+function readerConflict({ response }: Context): BindenError {
+  // A competing reader may leave the upload paused with bytes still
+  // pending. Reusing this socket could stall the next request.
+  if (!response.headersSent) response.setHeader("Connection", "close");
+  return new BindenError(415);
 }
 
 export class Multipart extends Middleware {
-  readonly #config: IMultipartConfig;
-  readonly #throw_limits: boolean;
+  readonly #limits: Limits;
 
-  public constructor({
-    config = {},
-    throw_limits = true,
-    ...rest
-  }: IMultipartOptions = {}) {
-    super(rest);
-    // Busboy signals truncation as soon as it reaches the limit.
-    this.#config = throw_limits
-      ? {
-          ...config,
-          limits: {
-            ...config.limits,
-            fieldSize: (config.limits?.fieldSize ?? 1024 * 1024) + 1,
-            fileSize: (config.limits?.fileSize ?? Infinity) + 1,
-            parts: (config.limits?.parts ?? Infinity) + 1,
-          },
-        }
-      : config;
-    this.#throw_limits = throw_limits;
+  public constructor(options: IMultipartOptions = {}) {
+    super(options);
+    if (typeof options !== "object" || Array.isArray(options)) {
+      throw new TypeError("Expected multipart options");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "limits" && key !== "disabled" && key !== "ignore_errors") {
+        throw new TypeError(`Unknown multipart option: ${key}`);
+      }
+    }
+    this.#limits = resolveLimits(options.limits);
   }
 
   public async run(context: Context): Promise<void> {
-    const { log, request } = context;
-    const { headers, method, content_type } = request;
-
-    /* eslint-disable @typescript-eslint/switch-exhaustiveness-check */
-    switch (method) {
-      case "GET":
-      case "HEAD":
-      case "OPTIONS":
-      case "TRACE":
-        log.trace("Method does not support incoming body", { method });
-        return;
-      default:
-        break;
-    }
-
+    const { request } = context;
+    const { method, headers } = request;
     if (
-      typeof content_type?.boundary === "undefined" ||
-      content_type.boundary === null
+      method === "GET" ||
+      method === "HEAD" ||
+      method === "OPTIONS" ||
+      method === "TRACE" ||
+      request.body !== undefined ||
+      !multipartType.test(headers["content-type"] ?? "")
     ) {
-      log.trace("`Content-Type` is not `multipart/form-data`", {
-        "Content-Type": content_type?.type,
-      });
       return;
     }
 
-    const bb = busboy({ headers, ...this.#config });
-    const files = new Set<Readable>();
-    const fd = new FormData();
-    let parts = 0;
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const fail = (cause: Error): void =>
-      reject(new BindenError(415, { cause }));
-    const limit = (name: string): void => {
-      if (this.#throw_limits) fail(new Error(`Multipart exceeds ${name}`));
-    };
-    const stop = finished(request, (error) => {
-      if (error) fail(error);
-    });
-
-    bb.on("error", fail)
-      .once("close", () => bb.off("error", fail))
-      .once("finish", resolve)
-      .on("field", (name, value, { valueTruncated }) => {
-        parts++;
-        if (valueTruncated) limit("fieldSize");
-        fd.append(name, value);
-      })
-      .on("file", (name, stream, { mimeType: type, filename }) => {
-        files.add(stream);
-        stream.once("error", fail);
-        // Busboy emits partsLimit only at the end of the extra part.
-        parts++;
-        if (this.#throw_limits && parts === this.#config.limits?.parts)
-          return limit("parts");
-
-        const chunks: Buffer[] = [];
-        stream
-          .once("end", () => {
-            files.delete(stream);
-            fd.append(name, new File(chunks, filename, { type }));
-          })
-          .on("data", (chunk: Buffer) => chunks.push(chunk))
-          .once("limit", () => limit("fileSize"));
-      })
-      .once("fieldsLimit", () => limit("fields"))
-      .once("filesLimit", () => limit("files"))
-      .once("partsLimit", () => limit("parts"));
-
-    try {
-      request.pipe(bb);
-      await promise;
-      request.body = fd;
-    } finally {
-      stop();
-      request.unpipe(bb);
-      bb.destroy();
-      for (const file of files) file.destroy();
+    if (hasReader(request)) throw readerConflict(context);
+    const encoding = headers["content-encoding"];
+    const boundary = request.content_type?.boundary;
+    if (
+      !boundary ||
+      (encoding !== undefined && encoding.trim().toLowerCase() !== "identity")
+    ) {
+      // A prior read(0) can leave an unread upload paused on a keep-alive socket.
+      request.resume();
+      throw new BindenError(415);
     }
+    const length = headers["content-length"];
+    const expectedLength = length === undefined ? undefined : Number(length);
+    if (
+      expectedLength !== undefined &&
+      expectedLength > this.#limits.bodySize
+    ) {
+      request.resume();
+      throw new BindenError(413);
+    }
+
+    const parser = new MultipartParser(boundary, this.#limits);
+    await new Promise<void>((resolve, reject) => {
+      const stop = finished(request, (error) => {
+        cleanup();
+        if (error) reject(new BindenError(415, { cause: error }));
+        else resolve();
+      });
+
+      function onNewListener(event: string | symbol): void {
+        if (event !== "readable") return;
+        cleanup();
+        reject(readerConflict(context));
+      }
+
+      function cleanup(): void {
+        request.off("newListener", onNewListener);
+        request.off("data", onData);
+        stop();
+      }
+
+      function onData(chunk: Buffer): void {
+        try {
+          parser.write(chunk);
+        } catch (error) {
+          cleanup();
+          // Drain the remaining bytes without destroying the response socket.
+          request.resume();
+          reject(error);
+        }
+      }
+
+      request.on("data", onData);
+      request.on("newListener", onNewListener);
+      // Registering listeners can itself trigger user code synchronously.
+      if (hasReader(request)) {
+        cleanup();
+        reject(readerConflict(context));
+        return;
+      }
+      request.resume();
+    });
+    request.body = parser.finish(expectedLength);
   }
 }
 
-export default (config: IMultipartConfig = {}): Multipart =>
-  new Multipart({ config });
+export default (options?: IMultipartOptions): Multipart =>
+  new Multipart(options);

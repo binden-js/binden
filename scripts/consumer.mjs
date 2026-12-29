@@ -57,7 +57,12 @@ function checkConsumer(packages, example, strategy = "hoisted") {
       { cwd, stdio: "inherit" },
     );
     const tree = JSON.parse(npm(["ls", "--all", "--json"], { cwd }));
-    checkDependencies(tree, ["pino"]);
+    checkDependencies(tree, [
+      "pino",
+      "busboy",
+      "streamsearch",
+      "@types/busboy",
+    ]);
     if (tree.dependencies.binden) {
       checkDependencies(tree.dependencies.binden, ["@binden/logger"]);
     }
@@ -112,7 +117,10 @@ checkConsumer(
   import { Logger } from "@binden/logger";
   import { BodyParser } from "@binden/body";
   import { Compression } from "@binden/compression";
-  import { Multipart } from "@binden/multipart";
+  import multipart, { Multipart, type IMultipartOptions } from "@binden/multipart";
+
+  const upload: IMultipartOptions = { limits: { bodySize: 2048, parts: 1 } };
+  assert.ok(multipart(upload) instanceof Multipart);
 
   assert.equal(ct_text, "text/plain");
   const logger: BindenLogger = new Logger({
@@ -122,7 +130,7 @@ checkConsumer(
   });
   logger.child().info("no fields");
   const app = new Binden({ logger });
-  app.use(new BodyParser(), new Multipart(), new Compression(), (context) => {
+  app.use(new BodyParser(), new Multipart(upload), new Compression(), (context) => {
     assert.equal(context.log, logger);
     assert.ok(context.response instanceof BindenResponse);
     const body = context.request.body;
